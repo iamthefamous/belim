@@ -43,9 +43,9 @@ impl OnnxModel {
             .and_then(|m| m.with_input_fact(0, f32::fact(shape).into()))
             .and_then(|m| m.into_optimized())
             .and_then(|m| m.into_runnable())
-            .map_err(|e| err(e.into()))?;
-        let state = plan.spawn().map_err(|e| err(e.into()))?;
-        let input = Arc::new(Tensor::zero::<f32>(shape).map_err(|e| err(e.into()))?);
+            .map_err(err)?;
+        let state = plan.spawn().map_err(err)?;
+        let input = Arc::new(Tensor::zero::<f32>(shape).map_err(err)?);
         Ok(OnnxModel {
             state,
             input,
@@ -67,10 +67,7 @@ impl OnnxModel {
     pub fn run(&mut self) -> Result<()> {
         self.outputs.clear();
         let input = TValue::from_const(self.input.clone());
-        self.outputs = self
-            .state
-            .run(tvec!(input))
-            .map_err(|e| ModelError::Run(e.into()))?;
+        self.outputs = self.state.run(tvec!(input)).map_err(ModelError::Run)?;
         Ok(())
     }
 
@@ -84,7 +81,7 @@ impl OnnxModel {
         let s = v
             .try_as_plain_ram()
             .and_then(|p| p.as_slice::<f32>())
-            .map_err(|e| ModelError::Run(e.into()))?;
+            .map_err(ModelError::Run)?;
         if s.len() != expected {
             return Err(ModelError::OutputShape {
                 index,

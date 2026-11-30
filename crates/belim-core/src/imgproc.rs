@@ -112,7 +112,7 @@ pub fn yuyv_to_rgb(src: &[u8], width: usize, height: usize, factor: usize, out: 
         for ox in 0..ow {
             let x = ox * factor;
             let pair = (x / 2) * 4;
-            let y = row[pair + if x % 2 == 0 { 0 } else { 2 }] as f32;
+            let y = row[pair + if x.is_multiple_of(2) { 0 } else { 2 }] as f32;
             let u = row[pair + 1] as f32 - 128.0;
             let v = row[pair + 3] as f32 - 128.0;
             let c = 1.164 * (y - 16.0);

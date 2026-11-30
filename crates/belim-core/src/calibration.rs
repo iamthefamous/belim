@@ -112,7 +112,7 @@ pub fn median_of(v: &mut [f32]) -> f32 {
     assert!(!v.is_empty(), "median of empty slice");
     v.sort_unstable_by(f32::total_cmp);
     let n = v.len();
-    if n % 2 == 1 {
+    if !n.is_multiple_of(2) {
         v[n / 2]
     } else {
         (v[n / 2 - 1] + v[n / 2]) * 0.5
