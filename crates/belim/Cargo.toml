@@ -1,0 +1,34 @@
+[package]
+name = "belim"
+description = "Belim: a private, offline posture and break reminder that runs in the system tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["posture", "webcam", "tray", "break-reminder", "computer-vision"]
+categories = ["computer-vision"]
+
+[[bin]]
+name = "belim"
+path = "src/main.rs"
+
+[dependencies]
+belim-core.workspace = true
+anyhow = "1"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+clap = { version = "4.6", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+toml = "0.9"
+directories = "6"
+image.workspace = true
+memory-stats = "1.2"
+nokhwa = { version = "0.10.11", features = ["input-native"] }
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+winit = "0.30"
+notify-rust = "4.19"
+minifb = "0.29"
+auto-launch = "0.6"

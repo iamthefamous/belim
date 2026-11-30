@@ -1,0 +1,20 @@
+[package]
+name = "belim-core"
+description = "BlazePose-based posture analysis core for the Belim posture reminder (pure Rust, CPU only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["posture", "pose-estimation", "blazepose", "computer-vision", "onnx"]
+categories = ["computer-vision"]
+
+[dependencies]
+tract-onnx.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+serde_json.workspace = true

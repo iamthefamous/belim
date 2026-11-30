@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/belim-core", "crates/belim"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.92"
+repository = "https://github.com/iamthefamous/belim"
+authors = ["The Belim contributors"]
+
+[workspace.dependencies]
+belim-core = { path = "crates/belim-core", version = "0.1.0" }
+tract-onnx = "0.23.11"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Optimised dependencies in debug/test builds so the golden test runs quickly.
+[profile.dev.package."*"]
+opt-level = 3

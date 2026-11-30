@@ -1,0 +1,8 @@
+/target
+/.convert
+/.ref
+/ml/.venv
+/ml/data/
+*.zip
+# Local build brief, not part of the project sources.
+/PROMPT.md
