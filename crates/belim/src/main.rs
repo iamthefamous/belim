@@ -24,7 +24,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
-use worker::{Alert, Command, Indicator, SharedPreview, Status, WorkerEvent, WorkerHandle};
+use worker::{Alert, Command, SharedPreview, Status, WorkerEvent, WorkerHandle};
 
 #[derive(Parser)]
 #[command(
@@ -363,9 +363,9 @@ fn run_tray(hidden: bool) -> Result<()> {
         show_window: !hidden,
         preview: SharedPreview::default(),
         status: Status {
-            indicator: Indicator::Neutral,
+            title: "Starting…".into(),
             headline: "Starting…".into(),
-            detail: None,
+            ..Status::default()
         },
         cameras: Vec::new(),
     };

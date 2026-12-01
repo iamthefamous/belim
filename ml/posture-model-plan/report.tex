@@ -1,0 +1,244 @@
+\documentclass[stu,12pt,floatsintext,donotrepeattitle]{apa7}
+\usepackage[american]{babel}
+\usepackage{csquotes}
+\usepackage[style=apa,backend=biber]{biblatex}
+\addbibresource{refs.bib}
+\usepackage{amsmath}
+\hypersetup{hidelinks}
+
+\title{A Reference-Based Convolutional Network for Sitting-Posture Classification: Research and Training Plan}
+\shorttitle{Reference-based posture classification}
+\author{Asylbek Zhunusov}
+\authorsaffiliations{[Department, University]}
+\course{[Course number and name]}
+\professor{[Instructor name]}
+\duedate{December 1, 2026}
+
+\begin{document}
+\maketitle
+
+\section{Goal and Scope}
+
+The goal is to train our own computer vision model that classifies sitting posture from webcam
+images. Two decisions are fixed. First, body localisation is done by a pretrained pose model,
+BlazePose \parencite{bazarevsky2020}, which is not retrained. Second, the classifier is
+personalised in the ``full'' way: it receives two images, a reference image of the same person
+sitting well and the current image, and it judges the current posture relative to the reference.
+
+This report answers three questions: whether a suitable dataset exists on the internet, which
+pretrained convolutional network (CNN) to build on, and how to train and evaluate the model.
+
+\section{Related Work}
+
+\subsection{Posture Recognition From Images}
+
+Published systems fall into two groups. Single-stage detectors classify posture directly from the
+frame; \textcite{li2025} report 94.2\% accuracy on a private set of 5,000 images in six classes.
+Other systems add depth: \textcite{kulikajevas2021} combine a MobileNetV2 backbone with a
+recurrent network on RGB-depth sequences and report 91.47\% accuracy. Neither uses a per-person
+reference, and neither released a dataset that matches a front-facing laptop webcam. Their
+accuracy figures are not comparable with ours, because the classes, viewpoints and data splits
+differ.
+
+\subsection{Personalisation With a Reference Image}
+
+A Siamese network applies one set of weights to two inputs and compares the resulting embeddings
+\parencite{bromley1993}. It learns a comparison instead of a fixed class boundary, which lets it
+generalise from very few examples per identity \parencite{koch2015}.
+
+The closest precedent for our design is in gaze estimation. \textcite{liu2021} trained a Siamese
+CNN to predict the \emph{difference} in gaze between two eye images of the same person. At test
+time, one or a few labelled reference images of the user turn that difference into an absolute
+prediction. Person-specific errors largely cancel, and the method improved on person-independent
+models with a single calibration sample. Sitting posture has the same structure: body
+proportions, camera height and seating distance are constant for one person and one setup, and
+only the deviation from that person's good posture is informative.
+
+\section{Datasets on the Internet}
+
+We searched Roboflow Universe, Kaggle, Zenodo, Mendeley Data and GitHub. Table~\ref{tab:data}
+lists the public image sets found. All figures are those shown on the dataset pages; viewpoint
+and licence were not verified for every set and must be checked before any use.
+
+\begin{table}[htbp]
+\caption{Public Sitting-Posture Image Sets Found}
+\label{tab:data}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Source & Images & Labels & Limitation \\
+\midrule
+\textcite{roboflowDataset} & 938 & good, bad & two classes only \\
+\textcite{roboflowMin} & 973 & good, bad & two classes only \\
+\textcite{roboflowMedsafe} & 490 & 4 postures & small; detection boxes \\
+\textcite{roboflowIkorn} & 273 & good, bad & small; CC BY 4.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+None of these sets can serve as the training data, for three reasons.
+
+\begin{enumerate}
+\item \textbf{No person identity.} The model needs pairs of images of the \emph{same} person, one
+of them in good posture. Without identity labels such pairs cannot be built, and a split by
+person, which the evaluation requires, is impossible.
+\item \textbf{Different task.} Most sets have two classes and mix camera viewpoints, including
+side views. We need five classes from a front-facing webcam.
+\item \textbf{Size.} The largest set has fewer than 1,000 images.
+\end{enumerate}
+
+The conclusion is that we must record our own dataset. Public sets are useful only as an optional
+stress test of the single-image baseline. General-purpose data still helps in one way: the
+backbone is pretrained on ImageNet \parencite{deng2009}, so only the comparison has to be learned
+from our images.
+
+\subsection{Recording Protocol}
+
+\begin{itemize}
+\item \textbf{Participants:} at least 8, ideally 12, each in 2 sessions on different days.
+\item \textbf{Classes:} good, head forward, leaning in, head down, side lean.
+\item \textbf{Session:} 20~s of good posture as the reference, then each class held for 30~s and
+repeated 3 times in random order, with the person resettling between repetitions.
+\item \textbf{Stored per frame:} the aligned upper-body crop, participant, session, repetition
+and label, sampled at 2 frames per second.
+\item \textbf{Variation:} daylight and lamp light, two cameras, with and without glasses.
+\item \textbf{Consent:} written consent; images are stored privately and never published.
+\end{itemize}
+
+This yields about 900 labelled frames per session and about 14,400 for 8 participants. Frames
+within one repetition are nearly identical, so the number of independent samples is closer to the
+number of repetitions, about 240. This is a small dataset, and the design below assumes that.
+
+\section{Model}
+
+\subsection{Input}
+
+The pose model returns a rotated region around the upper body. Both images are cropped to that
+region and resized to $224 \times 224$ pixels. This removes position, scale and in-plane rotation
+of the whole body, so the network only has to compare posture.
+
+\subsection{Architecture}
+
+A shared backbone $f_\theta$ maps the reference image $x_r$ and the current image $x_q$ to
+embeddings. A small head $g_\phi$ classifies their combination:
+
+\begin{equation}
+e_r = f_\theta(x_r), \qquad e_q = f_\theta(x_q), \qquad
+\hat{y} = \operatorname{softmax}\bigl(g_\phi([\,e_q,\; e_q - e_r\,])\bigr).
+\end{equation}
+
+The head is two fully connected layers with dropout. The difference $e_q - e_r$ carries the
+deviation from the person's own good posture; $e_q$ alone keeps absolute cues. The loss is
+class-weighted cross-entropy over the five classes.
+
+At run time the reference embedding is computed once, as the mean over $K$ reference frames, and
+stored. Each new frame then costs one backbone pass, the same as a single-image classifier.
+
+\subsection{Backbone}
+
+Table~\ref{tab:backbones} compares ImageNet-pretrained candidates from TorchVision
+\parencite{torchvision}. With about 240 independent samples, a small network is preferable: it
+overfits less and runs faster on a CPU.
+
+\begin{table}[htbp]
+\caption{Candidate Pretrained Backbones (ImageNet-1K, TorchVision Weights)}
+\label{tab:backbones}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Backbone & Top-1 (\%) & Parameters (M) & GFLOPs \\
+\midrule
+MobileNetV3-Small \parencite{howard2019} & 67.7 & 2.5 & 0.06 \\
+MobileNetV3-Large \parencite{howard2019} & 75.3 & 5.5 & 0.22 \\
+MobileNetV2 \parencite{sandler2018} & 72.2 & 3.5 & 0.30 \\
+EfficientNet-B0 \parencite{tan2019} & 77.7 & 5.3 & 0.39 \\
+ResNet-18 \parencite{he2016} & 69.8 & 11.7 & 1.81 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Choice.} Start with MobileNetV3-Small: it needs the least computation by a factor of
+almost four and has the fewest parameters. If it underfits, move to MobileNetV3-Large, which
+gains 7.6 points of ImageNet accuracy for 0.22 GFLOPs. ResNet-18 costs 30 times more computation
+than MobileNetV3-Small for similar ImageNet accuracy and is kept only as a well-understood
+reference point. ImageNet accuracy is a guide, not a prediction of posture accuracy; the two
+MobileNetV3 models will be compared on our validation data.
+
+\section{Training}
+
+\begin{itemize}
+\item \textbf{Transfer learning.} Early layers of an ImageNet network are general and later
+layers are task-specific \parencite{yosinski2014}. Stage 1 trains only the head with the backbone
+frozen (5 epochs, learning rate $10^{-3}$). Stage 2 unfreezes the last third of the backbone
+(up to 30 epochs, learning rate $10^{-4}$, AdamW, cosine schedule, early stopping).
+\item \textbf{Pairs.} Each training example pairs a random reference frame with a labelled frame
+from the same participant and session. Pairs with a good-posture query are included, so that
+``no deviation'' is learned explicitly. Classes are balanced by sampling.
+\item \textbf{Augmentation.} Brightness, contrast, blur and noise are applied independently to
+both images. Small shifts and scale changes simulate crop error. Horizontal flips are applied to
+both images together. Rotation is limited to a few degrees, because tilt is part of the signal.
+\item \textbf{Hardware.} One consumer GPU or a free cloud notebook is enough; a run should take
+well under an hour.
+\end{itemize}
+
+\section{Evaluation}
+
+\subsection{Split by Person}
+
+Frames of one person must never appear in both training and test data. \textcite{saeb2017}
+showed that splitting by record instead of by subject substantially overestimates accuracy. We
+use leave-one-person-out cross-validation; with 8 participants this gives 8 folds. The reference
+frames of the test person come from that person's own reference segment, as they would for a new
+user.
+
+\subsection{Comparisons}
+
+Four systems are scored on the same folds:
+
+\begin{enumerate}
+\item rules on landmark geometry with fixed thresholds (the current method);
+\item a classifier on landmark features;
+\item a single-image CNN with the same backbone and no reference;
+\item the reference-based Siamese CNN.
+\end{enumerate}
+
+The gap between systems 3 and 4 measures what the reference image contributes. If it is small,
+the simpler model should be preferred.
+
+\subsection{Metrics and Checks}
+
+\begin{itemize}
+\item Macro-averaged F1 and per-class recall, with a confusion matrix, reported as mean and
+standard deviation over folds.
+\item Sensitivity to the reference: accuracy for $K = 1$, 5 and 20 reference frames.
+\item Grad-CAM maps \parencite{selvaraju2017} on test images, to confirm that the network attends
+to the head, neck and shoulders and not to the background.
+\end{itemize}
+
+\section{Risks}
+
+\begin{itemize}
+\item \textbf{Few people.} With 8 participants, results indicate feasibility and are not a claim
+of general accuracy. The standard deviation over folds must be reported.
+\item \textbf{Acted postures.} Participants pose on request; natural slouching is subtler. A
+short unscripted recording per person, labelled afterwards, should be kept as a second test set.
+\item \textbf{Background shortcuts.} Reference and query share a background, so the difference
+embedding could react to scene changes. Tight crops and independent augmentation reduce this, and
+Grad-CAM checks it.
+\item \textbf{Depth ambiguity.} A front camera sees forward head movement only as a change of
+size and neck length. Confusion between ``head forward'' and ``leaning in'' is expected and
+should be read from the confusion matrix.
+\end{itemize}
+
+\section{Work Plan}
+
+\begin{enumerate}
+\item Build the recording tool that stores aligned crops with labels.
+\item Record a pilot with one participant; train systems 2 and 3 to validate the data.
+\item Record the full dataset.
+\item Train the Siamese model with MobileNetV3-Small, then MobileNetV3-Large.
+\item Run leave-one-person-out evaluation for all four systems.
+\item Report the comparison, the reference-sensitivity curve and Grad-CAM examples.
+\end{enumerate}
+
+\printbibliography
+
+\end{document}

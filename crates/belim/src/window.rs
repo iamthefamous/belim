@@ -8,10 +8,11 @@ use crate::Action;
 use crate::camera::CameraEntry;
 use crate::config::{BREAK_INTERVAL_MAX_MIN, Config, Theme};
 use crate::tray::{SENSITIVITIES, colour};
-use crate::worker::{Alert, Indicator, SharedPreview, Status};
+use crate::worker::{Alert, Indicator, Setup, SharedPreview, Status};
 use crate::{platform, sound};
 use anyhow::{Context as _, Result, anyhow};
 use belim_core::APP_NAME;
+use belim_core::classifier::Sensitivity;
 use belim_core::features::MIN_VISIBILITY;
 use belim_core::types::{Pose, SKELETON};
 use egui::{Color32, Rect, pos2, vec2};
@@ -60,6 +61,8 @@ struct UiState {
     break_min: u32,
     /// The config's break interval when `break_min` was last taken from it.
     break_seen: Option<u32>,
+    /// The last interval that was not "off", restored when reminders are switched back on.
+    last_break_min: u32,
     /// Sound files offered on the settings page; `None` until the folder has been read.
     sounds: Option<Vec<String>>,
 }
@@ -278,12 +281,27 @@ fn draw(
     actions.clear();
     egui::Panel::left("controls")
         .resizable(false)
-        .exact_size(320.0)
+        .exact_size(330.0)
         .show(root, |ui| match state.page {
-            Page::Main => controls(ui, view, state, actions),
             Page::Settings => settings(ui, view, state, actions),
+            // Until a good posture is recorded, the panel walks the user through doing that.
+            Page::Main if !view.status.calibrated => welcome(ui, view, state, actions),
+            Page::Main => controls(ui, view, state, actions),
         });
-    egui::CentralPanel::default().show(root, |ui| preview(ui, view.status, texture, pose));
+    egui::CentralPanel::default().show(root, |ui| {
+        banner(ui, view.status);
+        let area = ui.available_rect_before_wrap();
+        ui.allocate_rect(area, egui::Sense::hover());
+        let (picture, strip) = area.split_top_bottom_at_y(area.bottom() - 30.0);
+        preview(ui, picture, view.status, texture, pose);
+        ui.painter_at(strip).text(
+            strip.center(),
+            egui::Align2::CENTER_CENTER,
+            session_summary(view.status),
+            egui::FontId::proportional(13.0),
+            ui.visuals().weak_text_color(),
+        );
+    });
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -292,37 +310,96 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-/// The app mark: a seated figure's head and shoulders on the "good posture" green.
+/// "1 alert", "3 alerts".
+fn count(n: u32, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// "45 min", "1 h 5 min".
+fn minutes(min: u32) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// One line about how the session went so far.
+fn session_summary(status: &Status) -> String {
+    let s = status.stats;
+    if s.watched_min == 0 {
+        return "This session: nothing to show yet.".to_string();
+    }
+    format!(
+        "This session: good posture {}% of {} · {} · {}",
+        s.good_min * 100 / s.watched_min,
+        minutes(s.watched_min),
+        count(s.alerts, "alert"),
+        count(s.breaks, "break"),
+    )
+}
+
+/// The app mark: a person sitting with a straight back, seen from the side.
 fn logo(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     let painter = ui.painter();
-    let centre = rect.center();
-    painter.circle_filled(centre, size / 2.0, rgb(colour(Indicator::Good)));
-    painter.circle_filled(centre - vec2(0.0, 0.2 * size), 0.14 * size, Color32::WHITE);
-    let shoulders = Rect::from_center_size(
-        centre + vec2(0.0, 0.2 * size),
-        vec2(0.52 * size, 0.26 * size),
-    );
-    painter.rect_filled(shoulders, 0.13 * size, Color32::WHITE);
+    painter.rect_filled(rect, 0.24 * size, rgb(colour(Indicator::Good)));
+    let at = |x: f32, y: f32| rect.min + vec2(x * size, y * size);
+    let stroke = egui::Stroke::new(0.11 * size, Color32::WHITE);
+    painter.circle_filled(at(0.44, 0.24), 0.11 * size, Color32::WHITE);
+    // Back, thigh and lower leg, with round joints.
+    let body = [
+        at(0.44, 0.44),
+        at(0.44, 0.68),
+        at(0.70, 0.68),
+        at(0.70, 0.88),
+    ];
+    for pair in body.windows(2) {
+        painter.line_segment([pair[0], pair[1]], stroke);
+    }
+    for joint in body {
+        painter.circle_filled(joint, stroke.width / 2.0, Color32::WHITE);
+    }
 }
 
-fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
+fn header(ui: &mut egui::Ui, title: &str) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        logo(ui, 48.0);
+        logo(ui, 44.0);
         ui.vertical(|ui| {
-            ui.add_space(4.0);
-            ui.heading(format!("Welcome to {APP_NAME}"));
+            ui.add_space(3.0);
+            ui.heading(title);
             ui.label("Posture and break reminders");
         });
     });
-    ui.add_space(8.0);
-    ui.label(format!(
-        "{APP_NAME} watches how you sit and reminds you when you slouch or need a break. \
-         The video never leaves this computer."
-    ));
+}
 
-    section(ui, "Camera");
+/// Settings button and small print, below the scrolling part of the panel.
+const FOOTER_HEIGHT: f32 = 92.0;
+
+fn footer(ui: &mut egui::Ui, view: &View, state: &mut UiState) {
+    ui.add_space(6.0);
+    if ui.button("⚙ Settings").clicked() {
+        state.page = Page::Settings;
+    }
+    ui.add_space(4.0);
+    ui.weak("A posture reminder, not a medical device.");
+    if view.in_tray {
+        ui.weak(format!(
+            "Closing this window keeps {APP_NAME} running in the tray."
+        ));
+    }
+}
+
+/// Everything above the footer, scrolling when the window is short.
+fn body(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height() - FOOTER_HEIGHT)
+        .auto_shrink(false)
+        .show(ui, content);
+}
+
+fn camera_picker(ui: &mut egui::Ui, view: &View, actions: &mut Vec<Action>) {
     let selected = view.cfg.camera.index;
     let current = match view.cameras.iter().find(|c| c.index == selected) {
         Some(c) => c.name.clone(),
@@ -345,55 +422,148 @@ fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut V
             actions.push(Action::RefreshCameras);
         }
     });
-    let mut lines = view.cfg.app.show_skeleton;
-    if ui.checkbox(&mut lines, "Show detection lines").changed() {
-        actions.push(Action::ShowSkeleton(lines));
-    }
+}
 
-    section(ui, "Status");
-    ui.horizontal(|ui| {
-        let (dot, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
-        ui.painter()
-            .circle_filled(dot.center(), 5.0, rgb(colour(view.status.indicator)));
-        ui.strong(&view.status.headline);
-    });
-    // Always present, so the controls below keep their place when the detail comes and goes.
-    ui.label(view.status.detail.as_deref().unwrap_or(""));
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let calibrate = ui
-            .button("Calibrate")
-            .on_hover_text("Sit up straight first. It takes about 13 seconds.");
-        if calibrate.clicked() {
-            actions.push(Action::Calibrate);
+/// Whether the good posture is being recorded right now.
+fn recording(status: &Status) -> bool {
+    matches!(
+        status.setup,
+        Some(Setup::GetReady { .. } | Setup::HoldStill { .. })
+    )
+}
+
+/// First run: choose the camera, then record the good posture.
+fn welcome(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
+    header(ui, &format!("Welcome to {APP_NAME}"));
+    body(ui, |ui| {
+        ui.add_space(8.0);
+        ui.label(format!(
+            "{APP_NAME} watches how you sit and reminds you when you slouch or need a break. \
+             The video never leaves this computer."
+        ));
+
+        section(ui, "Step 1 · Choose your camera");
+        camera_picker(ui, view, actions);
+        ui.weak("You should see yourself on the right.");
+
+        section(ui, "Step 2 · Show your good posture");
+        for tip in [
+            "Sit back in your chair, shoulders level.",
+            "Keep your face and both shoulders in the picture.",
+            "Look at the screen and hold still.",
+        ] {
+            ui.label(format!("•  {tip}"));
         }
-        if view.status.indicator == Indicator::Paused {
-            if ui.button("Resume").clicked() {
-                actions.push(Action::Resume);
+        ui.add_space(10.0);
+        let busy = recording(view.status);
+        let label = if busy {
+            "Recording…"
+        } else {
+            "Set my good posture"
+        };
+        let text = egui::RichText::new(label)
+            .size(16.0)
+            .strong()
+            .color(Color32::WHITE);
+        let button = egui::Button::new(text)
+            .fill(rgb(colour(Indicator::Good)))
+            .min_size(vec2(ui.available_width() - 12.0, 42.0));
+        // Centred, so the label sits in the middle of the wide button.
+        ui.vertical_centered(|ui| {
+            if ui.add_enabled(!busy, button).clicked() {
+                actions.push(Action::Calibrate);
             }
-        } else if ui.button("Pause 30 min").clicked() {
-            actions.push(Action::Pause(Duration::from_secs(30 * 60)));
-        }
+        });
+        ui.add_space(4.0);
+        ui.weak("It takes about 13 seconds, and you can redo it at any time.");
     });
+    footer(ui, view, state);
+}
 
-    section(ui, "Sensitivity");
-    ui.horizontal(|ui| {
-        for (s, label) in SENSITIVITIES {
-            let chosen = view.cfg.posture.sensitivity == s;
-            if ui.selectable_label(chosen, label).clicked() && !chosen {
-                actions.push(Action::Sensitivity(s));
+fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
+    header(ui, APP_NAME);
+    body(ui, |ui| {
+        section(ui, "Camera");
+        camera_picker(ui, view, actions);
+        let mut outline = view.cfg.app.show_skeleton;
+        if ui.checkbox(&mut outline, "Show body outline").changed() {
+            actions.push(Action::ShowSkeleton(outline));
+        }
+
+        section(ui, "Posture");
+        ui.horizontal(|ui| {
+            let again = ui
+                .add_enabled(
+                    !recording(view.status),
+                    egui::Button::new("Set my good posture again"),
+                )
+                .on_hover_text("Sit up straight first. It takes about 13 seconds.");
+            if again.clicked() {
+                actions.push(Action::Calibrate);
             }
-        }
-    });
+            if view.status.indicator == Indicator::Paused {
+                if ui.button("Resume").clicked() {
+                    actions.push(Action::Resume);
+                }
+            } else {
+                ui.menu_button("Pause", |ui| {
+                    for (label, min) in [("For 30 minutes", 30), ("For 1 hour", 60)] {
+                        if ui.button(label).clicked() {
+                            actions.push(Action::Pause(Duration::from_secs(min * 60)));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        });
 
-    section(ui, "Break reminder");
+        section(ui, "Alert sensitivity");
+        ui.horizontal(|ui| {
+            for (s, label) in SENSITIVITIES {
+                let chosen = view.cfg.posture.sensitivity == s;
+                if ui.selectable_label(chosen, label).clicked() && !chosen {
+                    actions.push(Action::Sensitivity(s));
+                }
+            }
+        });
+        ui.weak(match view.cfg.posture.sensitivity {
+            Sensitivity::Low => "Only a clear slouch counts. Fewest alerts.",
+            Sensitivity::Medium => "A balanced setting for most people.",
+            Sensitivity::High => "Small slouches count too. Most alerts.",
+        });
+
+        section(ui, "Breaks");
+        breaks(ui, view, state, actions);
+    });
+    footer(ui, view, state);
+}
+
+/// Break reminders: on or off, how often, and the break actions.
+fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
     let saved = view.cfg.breaks.interval_min;
     if state.break_seen != Some(saved) {
         state.break_seen = Some(saved);
         state.break_min = saved;
+        if saved > 0 {
+            state.last_break_min = saved;
+        }
     }
+    let mut on = saved > 0;
+    if ui.checkbox(&mut on, "Remind me to take breaks").changed() {
+        let restored = match state.last_break_min {
+            0 => crate::config::BreaksConfig::default().interval_min,
+            min => min,
+        };
+        actions.push(Action::BreakInterval(if on { restored } else { 0 }));
+    }
+    if saved == 0 {
+        return;
+    }
+
+    ui.add_space(2.0);
+    ui.label("After sitting for");
     // Hours and minutes on wheels, like a phone's timer.
-    let (mut hours, mut minutes) = (state.break_min / 60, state.break_min % 60);
+    let (mut hours, mut mins) = (state.break_min / 60, state.break_min % 60);
     let max_hours = BREAK_INTERVAL_MAX_MIN / 60;
     let mut turning = false;
     ui.horizontal(|ui| {
@@ -401,33 +571,166 @@ fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut V
         ui.label("hours");
         ui.add_space(10.0);
         // At the longest interval there are no minutes left to add.
-        let max_minutes = if hours == max_hours { 0 } else { 59 };
-        turning |= wheel(ui, "break minutes", &mut minutes, max_minutes);
+        let max_mins = if hours == max_hours { 0 } else { 59 };
+        turning |= wheel(ui, "break minutes", &mut mins, max_mins);
         ui.label("min");
     });
-    state.break_min = (hours * 60 + minutes).min(BREAK_INTERVAL_MAX_MIN);
+    state.break_min = (hours * 60 + mins).min(BREAK_INTERVAL_MAX_MIN);
     // Apply once the wheels rest, not at every step of a spin.
     if !turning && state.break_min != saved {
         actions.push(Action::BreakInterval(state.break_min));
     }
-    ui.weak(match state.break_min {
-        0 => "Break reminders are off.".to_string(),
-        _ => "Scroll or drag the wheels. 0 turns reminders off.".to_string(),
+    ui.weak(match view.status.break_in_min {
+        Some(left) => format!("Next break in {}.", minutes(left)),
+        None => "The countdown starts when you sit down.".to_string(),
     });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button("Take a break now").clicked() {
+            actions.push(Action::TakeBreak);
+        }
+        let snooze = format!("Snooze {} min", view.cfg.breaks.snooze_min);
+        if ui.button(snooze).clicked() {
+            actions.push(Action::SnoozeBreak);
+        }
+    });
+}
 
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-        ui.add_space(8.0);
-        if view.in_tray {
-            ui.weak(format!(
-                "Closing this window keeps {APP_NAME} running in the tray."
-            ));
-        }
-        ui.weak("A posture reminder, not a medical device.");
-        ui.add_space(6.0);
-        if ui.button("⚙ Settings").clicked() {
-            state.page = Page::Settings;
-        }
+/// The posture state in large type above the camera picture.
+fn banner(ui: &mut egui::Ui, status: &Status) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 8.0, rgb(colour(status.indicator)));
+        ui.label(egui::RichText::new(&status.title).size(24.0).strong());
     });
+    let watching = status.calibrated
+        && matches!(
+            status.indicator,
+            Indicator::Good | Indicator::Pending | Indicator::Alert
+        );
+    // Always present, so the picture below keeps its place.
+    ui.label(match (&status.detail, status.break_in_min) {
+        (Some(detail), _) => detail.clone(),
+        (None, Some(left)) if watching => format!(
+            "Sitting for {} · next break in {}",
+            minutes(status.sitting_min),
+            minutes(left)
+        ),
+        (None, None) if watching => format!("Sitting for {}", minutes(status.sitting_min)),
+        (None, _) => String::new(),
+    });
+    ui.add_space(6.0);
+}
+
+/// The camera frame in `area`, mirrored like a mirror, framed in the status colour, with the
+/// detected skeleton and the recording progress on top.
+fn preview(
+    ui: &egui::Ui,
+    area: Rect,
+    status: &Status,
+    texture: Option<&egui::TextureHandle>,
+    pose: Option<&Pose>,
+) {
+    let painter = ui.painter_at(area);
+    let Some(texture) = texture else {
+        painter.text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            &status.headline,
+            egui::FontId::proportional(16.0),
+            ui.visuals().weak_text_color(),
+        );
+        return;
+    };
+    let size = texture.size_vec2();
+    let scale = (area.width() / size.x).min(area.height() / size.y);
+    let rect = Rect::from_center_size(area.center(), size * scale);
+    let mirrored = Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0));
+    painter.image(texture.id(), rect, mirrored, Color32::WHITE);
+    let colour = rgb(colour(status.indicator));
+    // Body points outside the picture are not drawn over the empty margin.
+    let painter = painter.with_clip_rect(rect);
+
+    if let Some(pose) = pose {
+        // Landmarks are in frame pixels; the frame is drawn mirrored.
+        let at = |i: usize| {
+            let p = pose.point(i);
+            pos2(rect.right() - p.x * scale, rect.top() + p.y * scale)
+        };
+        let visible = |i: usize| pose.visible(i, MIN_VISIBILITY);
+        for (a, b) in SKELETON {
+            if visible(a) && visible(b) {
+                painter.line_segment([at(a), at(b)], egui::Stroke::new(2.5, colour));
+            }
+        }
+        for i in SKELETON.iter().flat_map(|&(a, b)| [a, b]) {
+            if visible(i) {
+                painter.circle_filled(at(i), 4.0, colour);
+                painter.circle_stroke(at(i), 4.0, egui::Stroke::new(1.0, Color32::WHITE));
+            }
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(5.0, colour),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(setup) = &status.setup {
+        setup_overlay(&painter, rect, setup);
+    }
+}
+
+/// Progress of recording the good posture, over the dimmed camera picture.
+fn setup_overlay(painter: &egui::Painter, rect: Rect, setup: &Setup) {
+    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+    let centre = rect.center();
+    let text = |offset: f32, size: f32, text: &str, colour: Color32| {
+        let galley = painter.layout(
+            text.to_string(),
+            egui::FontId::proportional(size),
+            colour,
+            rect.width() * 0.8,
+        );
+        let at = centre + vec2(-galley.size().x / 2.0, offset - galley.size().y / 2.0);
+        painter.galley(at, galley, colour);
+    };
+    let good = rgb(colour(Indicator::Good));
+    match setup {
+        Setup::GetReady { seconds } => {
+            text(-50.0, 26.0, "Sit up straight. Get ready…", Color32::WHITE);
+            text(20.0, 72.0, &seconds.to_string(), Color32::WHITE);
+        }
+        Setup::HoldStill {
+            seconds_left,
+            total,
+        } => {
+            text(-40.0, 30.0, "Hold still", Color32::WHITE);
+            let bar =
+                Rect::from_center_size(centre + vec2(0.0, 10.0), vec2(rect.width() * 0.6, 12.0));
+            painter.rect_filled(bar, 6.0, Color32::from_white_alpha(70));
+            let done = 1.0 - *seconds_left as f32 / (*total).max(1) as f32;
+            let filled = Rect::from_min_size(bar.min, vec2(bar.width() * done, bar.height()));
+            painter.rect_filled(filled, 6.0, good);
+            text(
+                45.0,
+                18.0,
+                &format!("{seconds_left} s left"),
+                Color32::WHITE,
+            );
+        }
+        Setup::Finished { ok, message } => {
+            let (title, colour) = if *ok {
+                ("Good posture saved", good)
+            } else {
+                ("That did not work", rgb(colour(Indicator::Pending)))
+            };
+            text(-40.0, 30.0, title, colour);
+            text(20.0, 17.0, message, Color32::WHITE);
+        }
+    }
 }
 
 /// A picker wheel for a number in `0..=max`: the value sits in the middle row with its
@@ -571,56 +874,5 @@ fn settings(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut V
     let mut at_login = view.cfg.app.start_at_login;
     if ui.checkbox(&mut at_login, "Start at login").changed() {
         actions.push(Action::ToggleStartAtLogin);
-    }
-}
-
-/// The camera frame, mirrored like a mirror, with the detected skeleton on top.
-fn preview(
-    ui: &mut egui::Ui,
-    status: &Status,
-    texture: Option<&egui::TextureHandle>,
-    pose: Option<&Pose>,
-) {
-    let area = ui.available_rect_before_wrap();
-    ui.allocate_rect(area, egui::Sense::hover());
-    let painter = ui.painter_at(area);
-    let Some(texture) = texture else {
-        painter.text(
-            area.center(),
-            egui::Align2::CENTER_CENTER,
-            &status.headline,
-            egui::FontId::proportional(16.0),
-            ui.visuals().weak_text_color(),
-        );
-        return;
-    };
-    let size = texture.size_vec2();
-    let scale = (area.width() / size.x).min(area.height() / size.y);
-    let rect = Rect::from_center_size(area.center(), size * scale);
-    let mirrored = Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0));
-    painter.image(texture.id(), rect, mirrored, Color32::WHITE);
-
-    let Some(pose) = pose else {
-        return;
-    };
-    // Body points outside the picture are not drawn over the empty margin.
-    let painter = painter.with_clip_rect(rect);
-    // Landmarks are in frame pixels; the frame is drawn mirrored.
-    let at = |i: usize| {
-        let p = pose.point(i);
-        pos2(rect.right() - p.x * scale, rect.top() + p.y * scale)
-    };
-    let colour = rgb(colour(status.indicator));
-    let visible = |i: usize| pose.visible(i, MIN_VISIBILITY);
-    for (a, b) in SKELETON {
-        if visible(a) && visible(b) {
-            painter.line_segment([at(a), at(b)], egui::Stroke::new(2.5, colour));
-        }
-    }
-    for i in SKELETON.iter().flat_map(|&(a, b)| [a, b]) {
-        if visible(i) {
-            painter.circle_filled(at(i), 4.0, colour);
-            painter.circle_stroke(at(i), 4.0, egui::Stroke::new(1.0, Color32::WHITE));
-        }
     }
 }

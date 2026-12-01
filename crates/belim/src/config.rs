@@ -134,7 +134,8 @@ impl Default for AppConfig {
             notifications: true,
             theme: Theme::System,
             show_skeleton: true,
-            posture_sound: crate::sound::SAD_TROMBONE.into(),
+            // A calm default: this can play many times a day, often with other people around.
+            posture_sound: crate::sound::CHIME.into(),
             break_sound: crate::sound::BELL.into(),
         }
     }
@@ -482,7 +483,7 @@ mod tests {
     fn sound_cannot_escape_sounds_dir() {
         let cfg =
             Config::parse_lenient("[app]\nposture_sound = \"../x.wav\"\nbreak_sound = \"\"\n");
-        assert_eq!(cfg.app.posture_sound, crate::sound::SAD_TROMBONE);
+        assert_eq!(cfg.app.posture_sound, crate::sound::CHIME);
         assert_eq!(cfg.app.break_sound, "");
     }
 

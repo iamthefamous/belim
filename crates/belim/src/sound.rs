@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 pub const SAD_TROMBONE: &str = "Sad trombone.wav";
 pub const BELL: &str = "Bell.wav";
-const CHIME: &str = "Chime.wav";
+pub const CHIME: &str = "Chime.wav";
 const BEEP: &str = "Beep.wav";
 
 const RATE: u32 = 44_100;

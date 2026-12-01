@@ -25,6 +25,14 @@ const IDLE_TICK: Duration = Duration::from_secs(1);
 /// Time to get into position before calibration frames are collected, seconds.
 const CALIBRATION_DELAY_S: f64 = 3.0;
 const CALIBRATION_COLLECT_S: f64 = 10.0;
+/// How long the outcome of a calibration stays on screen.
+const CALIBRATION_RESULT_S: f64 = 8.0;
+/// A "good posture" recorded with the shoulders or the head tilted more than this is refused:
+/// the user was leaning, so it would make a poor reference. Degrees.
+const MAX_BASELINE_SHOULDER_TILT_DEG: f32 = 10.0;
+const MAX_BASELINE_HEAD_ROLL_DEG: f32 = 12.0;
+/// Longest gap between two processed frames that still counts as watched time, seconds.
+const MAX_WATCHED_GAP_S: f64 = 2.0;
 /// A frame counts as due this much early, so camera timing jitter does not skip a frame.
 const FRAME_SLACK_S: f64 = 0.01;
 
@@ -56,23 +64,56 @@ pub enum Command {
 }
 
 /// Tray colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Indicator {
     Good,
     Pending,
     Alert,
     /// Unknown, away, camera unavailable.
+    #[default]
     Neutral,
     Paused,
 }
 
+/// Where recording the user's good posture stands.
 #[derive(Clone, Debug, PartialEq)]
+pub enum Setup {
+    /// Recording starts in this many seconds.
+    GetReady { seconds: u32 },
+    /// Recording; this many of `total` seconds are left.
+    HoldStill { seconds_left: u32, total: u32 },
+    /// The last attempt just ended.
+    Finished { ok: bool, message: String },
+}
+
+/// Totals since the app started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Minutes the user was watched with a known posture, and how many of them were good.
+    pub watched_min: u32,
+    pub good_min: u32,
+    pub alerts: u32,
+    pub breaks: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub indicator: Indicator,
+    /// The state in a few words, e.g. "Good posture".
+    pub title: String,
     /// First line, e.g. "Posture: good · sitting 23 min".
     pub headline: String,
     /// Optional second line, e.g. "Face-only mode: shoulders not visible".
     pub detail: Option<String>,
+    /// Whether the user's good posture has been recorded.
+    pub calibrated: bool,
+    /// Set while the good posture is being recorded, and shortly after.
+    pub setup: Option<Setup>,
+    /// Minutes of continuous sitting.
+    pub sitting_min: u32,
+    /// Minutes until the next break reminder, while the user is sitting and reminders are on.
+    pub break_in_min: Option<u32>,
+    pub stats: Stats,
 }
 
 /// Events from the worker to the main thread.
@@ -220,6 +261,14 @@ struct Worker<E> {
     mode: FrameMode,
     break_idea: usize,
     last_status: Option<Status>,
+    /// Outcome of the last calibration and when to stop showing it.
+    calibration_result: Option<(f64, bool, String)>,
+    /// When the previous frame was processed.
+    last_processed: Option<f64>,
+    watched_s: f64,
+    good_s: f64,
+    alerts: u32,
+    breaks: u32,
 }
 
 impl<E: Fn(WorkerEvent)> Worker<E> {
@@ -255,6 +304,12 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             mode: FrameMode::Uncertain,
             break_idea: 0,
             last_status: None,
+            calibration_result: None,
+            last_processed: None,
+            watched_s: 0.0,
+            good_s: 0.0,
+            alerts: 0,
+            breaks: 0,
         }
     }
 
@@ -310,8 +365,8 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             Command::Calibrate => {
                 if self.camera.is_none() {
                     self.notify(
-                        "Calibration needs the camera",
-                        "Resume monitoring or choose a working camera first.",
+                        "The camera is off",
+                        "Resume or choose a working camera, then set your good posture.",
                     );
                     return;
                 }
@@ -321,13 +376,11 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                     until: collect_from + CALIBRATION_COLLECT_S,
                     calibrator: Calibrator::new(),
                 });
-                self.notify(
-                    "Calibration",
-                    "Sit up straight and look at the screen. Calibration starts in 3 seconds.",
-                );
+                self.calibration_result = None;
             }
             Command::TakeBreak | Command::StartStretch => {
                 self.timer.reset(now);
+                self.breaks += 1;
                 let idea = self.next_break_idea();
                 self.notify("Break", idea);
             }
@@ -444,7 +497,8 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             // Nobody is being watched, which counts as being away.
             None => {
                 self.monitor.update(now, Label::Away);
-                self.timer.update(now, false);
+                let event = self.timer.update(now, false);
+                self.on_session_event(event);
             }
             Some(camera) => {
                 let due = now >= self.next_frame_at;
@@ -501,17 +555,24 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             (Some(_), None) => Label::Uncertain,
         };
         if let Some(alert) = self.monitor.update(now, label) {
+            self.alerts += 1;
             self.notify_as(Alert::Posture, "Posture check", alert.message());
         }
-        let away = self.monitor.state() == PostureState::Away;
-        if let Some(SessionEvent::BreakDue { sitting_s }) = self.timer.update(now, !away) {
-            let body = format!(
-                "You have been sitting for {} min. {}",
-                (sitting_s / 60.0).round() as u32,
-                self.next_break_idea()
-            );
-            self.notify_as(Alert::Break, "Time for a 3-minute break", &body);
+        let state = self.monitor.state();
+        let gap = self.last_processed.replace(now).map_or(0.0, |t| now - t);
+        if gap <= MAX_WATCHED_GAP_S {
+            match state {
+                PostureState::Good => {
+                    self.watched_s += gap;
+                    self.good_s += gap;
+                }
+                PostureState::BadPending | PostureState::Alerting => self.watched_s += gap,
+                PostureState::Away | PostureState::Unknown => {}
+            }
         }
+        let away = state == PostureState::Away;
+        let event = self.timer.update(now, !away);
+        self.on_session_event(event);
         if let (Some(f), Some(b)) = (&features, &self.baseline)
             && self.drift.update(now, f, &b.baseline)
             && !self.drift_reported
@@ -519,7 +580,7 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             self.drift_reported = true;
             self.notify(
                 "Calibrate again?",
-                "You or the camera seem to have moved. Sit up straight and choose Calibrate.",
+                "You or the camera seem to have moved. Sit up straight and set your good posture again.",
             );
         }
 
@@ -531,11 +592,48 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
         self.next_frame_at = now + 1.0 / f64::from(fps) - FRAME_SLACK_S;
     }
 
+    fn on_session_event(&mut self, event: Option<SessionEvent>) {
+        match event {
+            Some(SessionEvent::BreakDue { sitting_s }) => {
+                let body = format!(
+                    "You have been sitting for {} min. {}",
+                    (sitting_s / 60.0).round() as u32,
+                    self.next_break_idea()
+                );
+                self.notify_as(Alert::Break, "Time for a 3-minute break", &body);
+            }
+            Some(SessionEvent::BreakTaken { .. }) => self.breaks += 1,
+            None => {}
+        }
+    }
+
+    /// Show the outcome of a calibration in the window for a while, and as a notification.
+    fn calibration_ended(&mut self, ok: bool, message: &str) {
+        let until = self.clock.now() + CALIBRATION_RESULT_S;
+        self.calibration_result = Some((until, ok, message.to_string()));
+        let title = if ok {
+            "Good posture saved"
+        } else {
+            "That did not work"
+        };
+        self.notify(title, message);
+    }
+
     fn finish_calibration(&mut self) {
         let Some(c) = self.calibration.take() else {
             return;
         };
         match c.calibrator.finish() {
+            Ok(baseline)
+                if baseline.median.shoulder_tilt_deg.abs() > MAX_BASELINE_SHOULDER_TILT_DEG
+                    || baseline.median.head_roll_deg.abs() > MAX_BASELINE_HEAD_ROLL_DEG =>
+            {
+                self.calibration_ended(
+                    false,
+                    "You seem to be leaning to one side. Sit level, with both shoulders at the \
+                     same height, and try again.",
+                );
+            }
             Ok(baseline) => {
                 let saved = SavedBaseline {
                     camera: self
@@ -556,75 +654,94 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                 self.monitor.reset();
                 self.drift.reset();
                 self.drift_reported = false;
-                self.notify(
-                    "Calibration done",
-                    "Belim will compare your posture with this position.",
-                );
+                self.calibration_ended(true, "Belim will compare how you sit with this position.");
             }
-            Err(e) => self.notify("Calibration failed", &format!("Belim got {e}.")),
+            Err(e) => self.calibration_ended(false, &format!("Belim got {e}.")),
         }
     }
 
-    fn status(&self, now: f64) -> Status {
-        let neutral = |headline: String, detail: Option<&str>| Status {
-            indicator: Indicator::Neutral,
-            headline,
-            detail: detail.map(Into::into),
+    /// Indicator, title, headline and detail of the current state.
+    fn state_text(&self, now: f64) -> (Indicator, String, String, Option<&str>) {
+        let neutral = |title: &str, headline: String, detail| {
+            (Indicator::Neutral, title.to_string(), headline, detail)
         };
         if let Some(until) = self.paused_until {
-            return Status {
-                indicator: Indicator::Paused,
-                headline: format!(
-                    "Paused · resumes in {} min",
-                    ((until - now) / 60.0).ceil().max(1.0) as u32
-                ),
-                detail: Some("Camera is off".into()),
-            };
+            let headline = format!(
+                "Paused · resumes in {} min",
+                ((until - now) / 60.0).ceil().max(1.0) as u32
+            );
+            return (
+                Indicator::Paused,
+                "Paused".into(),
+                headline,
+                Some("Camera is off"),
+            );
         }
         if let Some((headline, detail)) = &self.problem {
-            return neutral(headline.clone(), Some(detail));
+            return neutral(headline, headline.clone(), Some(detail.as_str()));
         }
         let Some(camera) = &self.camera else {
-            return neutral("Starting camera…".into(), None);
+            return neutral("Starting camera…", "Starting camera…".into(), None);
         };
         if let Some(c) = &self.calibration {
-            let headline = if now < c.collect_from {
-                format!(
-                    "Calibration starts in {} s",
-                    (c.collect_from - now).ceil() as u32
-                )
+            let (title, headline) = if now < c.collect_from {
+                let s = (c.collect_from - now).ceil() as u32;
+                ("Get ready", format!("Recording starts in {s} s"))
             } else {
-                format!("Calibrating · {} s left", (c.until - now).ceil() as u32)
+                let s = (c.until - now).ceil() as u32;
+                (
+                    "Hold still",
+                    format!("Recording your good posture · {s} s left"),
+                )
             };
-            return neutral(headline, Some("Sit up straight and look at the screen"));
+            return neutral(
+                title,
+                headline,
+                Some("Sit up straight and look at the screen"),
+            );
         }
         let Some(baseline) = &self.baseline else {
             return neutral(
-                "Not calibrated yet".into(),
-                Some("Sit up straight, then choose Calibrate"),
+                "Not set up yet",
+                "Not set up yet".into(),
+                Some("Sit up straight, then choose Set my good posture"),
             );
         };
+
         let sitting = format!("sitting {} min", (self.timer.sitting_s(now) / 60.0) as u32);
         let state = self.monitor.state();
-        let (indicator, headline) = match state {
-            PostureState::Away => (Indicator::Neutral, "Away".to_string()),
-            PostureState::Unknown => (Indicator::Neutral, "Posture: unsure".to_string()),
-            PostureState::Good => (Indicator::Good, format!("Posture: good · {sitting}")),
+        let (indicator, title, headline) = match state {
+            PostureState::Away => (Indicator::Neutral, "Away", "Away".to_string()),
+            PostureState::Unknown => (
+                Indicator::Neutral,
+                "Cannot see you clearly",
+                "Posture: unsure".to_string(),
+            ),
+            PostureState::Good => (
+                Indicator::Good,
+                "Good posture",
+                format!("Posture: good · {sitting}"),
+            ),
             PostureState::BadPending | PostureState::Alerting => {
-                let what = self
-                    .monitor
-                    .dominant_bad()
-                    .map_or("needs attention", Label::describe);
+                let bad = self.monitor.dominant_bad();
+                let title = match bad {
+                    Some(Label::ForwardHead) => "Head too far forward",
+                    Some(Label::LeaningIn) => "Too close to the screen",
+                    Some(Label::HeadDown) => "Head down",
+                    Some(Label::SideLean) => "Leaning sideways",
+                    _ => "Check your posture",
+                };
+                let what = bad.map_or("needs attention", Label::describe);
                 let indicator = if state == PostureState::Alerting {
                     Indicator::Alert
                 } else {
                     Indicator::Pending
                 };
-                (indicator, format!("Posture: {what} · {sitting}"))
+                (indicator, title, format!("Posture: {what} · {sitting}"))
             }
         };
         let detail = if baseline.camera != camera.name() {
-            Some("Calibrated with another camera: calibrate again")
+            Some("Set up with another camera: set your good posture again")
         } else if state == PostureState::Unknown {
             Some("Keep your face and shoulders in view")
         } else if self.mode == FrameMode::FaceOnly {
@@ -632,10 +749,44 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
         } else {
             None
         };
+        (indicator, title.to_string(), headline, detail)
+    }
+
+    fn status(&self, now: f64) -> Status {
+        let (indicator, title, headline, detail) = self.state_text(now);
+        let setup = match (&self.calibration, &self.calibration_result) {
+            (Some(c), _) if now < c.collect_from => Some(Setup::GetReady {
+                seconds: (c.collect_from - now).ceil() as u32,
+            }),
+            (Some(c), _) => Some(Setup::HoldStill {
+                seconds_left: (c.until - now).ceil().max(0.0) as u32,
+                total: CALIBRATION_COLLECT_S as u32,
+            }),
+            (None, Some((until, ok, message))) if now < *until => Some(Setup::Finished {
+                ok: *ok,
+                message: message.clone(),
+            }),
+            (None, _) => None,
+        };
         Status {
             indicator,
+            title,
             headline,
             detail: detail.map(Into::into),
+            calibrated: self.baseline.is_some(),
+            setup,
+            sitting_min: (self.timer.sitting_s(now) / 60.0) as u32,
+            break_in_min: self
+                .timer
+                .due_in_s(now)
+                .filter(|_| self.camera.is_some())
+                .map(|s| (s / 60.0).ceil() as u32),
+            stats: Stats {
+                watched_min: (self.watched_s / 60.0) as u32,
+                good_min: (self.good_s / 60.0) as u32,
+                alerts: self.alerts,
+                breaks: self.breaks,
+            },
         }
     }
 

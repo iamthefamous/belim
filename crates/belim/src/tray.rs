@@ -44,7 +44,7 @@ impl Tray {
             &format!("Open {}", belim_core::APP_NAME),
             Action::OpenWindow,
         );
-        let calibrate = item("Calibrate: sit up straight", Action::Calibrate);
+        let calibrate = item("Set my good posture", Action::Calibrate);
         let pause_30 = item("Pause 30 min", Action::Pause(Duration::from_secs(30 * 60)));
         let pause_60 = item("Pause 1 h", Action::Pause(Duration::from_secs(60 * 60)));
         let resume = item("Resume", Action::Resume);

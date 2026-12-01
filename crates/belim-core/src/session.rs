@@ -62,6 +62,13 @@ impl SittingTimer {
         self.sitting_since.map_or(0.0, |t| (now - t).max(0.0))
     }
 
+    /// Seconds until the next break reminder, if the user is sitting and reminders are on.
+    pub fn due_in_s(&self, now: f64) -> Option<f64> {
+        self.next_reminder
+            .map(|t| (t - now).max(0.0))
+            .filter(|s| s.is_finite())
+    }
+
     /// Postpone the current reminder.
     pub fn snooze(&mut self, now: f64) {
         self.next_reminder = Some(now + self.cfg.snooze_s);
