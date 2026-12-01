@@ -1,5 +1,6 @@
 //! Tray icon and menu (main thread).
 
+use crate::Action;
 use crate::config::{BREAK_INTERVALS_MIN, Config};
 use crate::worker::{Indicator, Status};
 use anyhow::Result;
@@ -8,25 +9,7 @@ use std::time::Duration;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-/// What a menu click asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action {
-    Calibrate,
-    Pause(Duration),
-    Resume,
-    TakeBreak,
-    StartStretch,
-    SnoozeBreak,
-    Sensitivity(Sensitivity),
-    BreakInterval(u32),
-    OpenSettings,
-    OpenData,
-    ToggleStartAtLogin,
-    About,
-    Quit,
-}
-
-const SENSITIVITIES: [(Sensitivity, &str); 3] = [
+pub const SENSITIVITIES: [(Sensitivity, &str); 3] = [
     (Sensitivity::Low, "Low"),
     (Sensitivity::Medium, "Medium"),
     (Sensitivity::High, "High"),
@@ -57,6 +40,10 @@ impl Tray {
             actions.push((i.id().clone(), action));
             i
         };
+        let open = item(
+            &format!("Open {}", belim_core::APP_NAME),
+            Action::OpenWindow,
+        );
         let calibrate = item("Calibrate: sit up straight", Action::Calibrate);
         let pause_30 = item("Pause 30 min", Action::Pause(Duration::from_secs(30 * 60)));
         let pause_60 = item("Pause 1 h", Action::Pause(Duration::from_secs(60 * 60)));
@@ -99,6 +86,7 @@ impl Tray {
             &status_item,
             &detail_item,
             &sep(),
+            &open,
             &calibrate,
             &pause_30,
             &pause_60,
@@ -142,7 +130,10 @@ impl Tray {
     }
 
     pub fn action(&self, id: &MenuId) -> Option<Action> {
-        self.actions.iter().find(|(i, _)| i == id).map(|&(_, a)| a)
+        self.actions
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, a)| a.clone())
     }
 
     pub fn set_status(&mut self, s: &Status) {
@@ -185,7 +176,7 @@ impl Tray {
 }
 
 /// Colour per indicator: green, amber, red, grey.
-fn colour(ind: Indicator) -> [u8; 3] {
+pub fn colour(ind: Indicator) -> [u8; 3] {
     match ind {
         Indicator::Good => [0x2e, 0xa0, 0x43],
         Indicator::Pending => [0xe8, 0xa3, 0x17],

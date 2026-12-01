@@ -4,5 +4,9 @@
 /ml/.venv
 /ml/data/
 *.zip
-# Local build brief, not part of the project sources.
+# Local working notes and assistant files, not part of the project sources.
 /PROMPT.md
+/PROGRESS.md
+/CLAUDE.md
+/CLAUDE.local.md
+.claude/

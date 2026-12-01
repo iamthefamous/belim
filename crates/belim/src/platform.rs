@@ -20,6 +20,30 @@ pub fn open_path(path: &Path) {
     }
 }
 
+/// Whether the desktop asks apps for dark colours, where the window library cannot tell.
+/// Linux desktops publish it through the settings portal on the session bus.
+#[cfg(target_os = "linux")]
+pub fn system_dark() -> Option<bool> {
+    let bus = zbus::blocking::Connection::session().ok()?;
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "ReadOne",
+            &("org.freedesktop.appearance", "color-scheme"),
+        )
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    // 0: no preference, 1: dark, 2: light.
+    Some(u32::try_from(value).ok()? == 1)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn system_dark() -> Option<bool> {
+    None
+}
+
 /// Holds an exclusive lock on `<data_dir>/belim.lock` for the app's lifetime, so two copies never
 /// open the camera at once.
 pub struct SingleInstance {
@@ -49,6 +73,8 @@ fn auto_launch() -> Result<auto_launch::AutoLaunch> {
     let mut b = auto_launch::AutoLaunchBuilder::new();
     b.set_app_name(belim_core::APP_NAME)
         .set_app_path(&exe.to_string_lossy())
+        // At login the app starts in the tray, without the window.
+        .set_args(&["--hidden"])
         .set_bundle_identifiers(&[APP_ID]);
     Ok(b.build()?)
 }

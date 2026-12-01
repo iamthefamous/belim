@@ -32,3 +32,13 @@ winit = "0.30"
 notify-rust = "4.19"
 minifb = "0.29"
 auto-launch = "0.6"
+egui = "0.35"
+egui-winit = { version = "0.35", default-features = false, features = ["wayland", "x11"] }
+glow = "0.17"
+glutin = "0.32"
+glutin-winit = "0.5"
+egui_glow = { version = "0.35", features = ["winit", "wayland", "x11"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+v4l = "0.14"
+zbus = "5"

@@ -1,0 +1,626 @@
+//! The main window: welcome header, camera picker, live preview, quick controls and a settings
+//! page.
+//!
+//! It is egui drawn with OpenGL on the app's own event loop. The window is created on demand
+//! and destroyed on close, so the tray-only app holds no OpenGL context and no camera frame.
+
+use crate::Action;
+use crate::camera::CameraEntry;
+use crate::config::{BREAK_INTERVAL_MAX_MIN, Config, Theme};
+use crate::tray::{SENSITIVITIES, colour};
+use crate::worker::{Alert, Indicator, SharedPreview, Status};
+use crate::{platform, sound};
+use anyhow::{Context as _, Result, anyhow};
+use belim_core::APP_NAME;
+use belim_core::features::MIN_VISIBILITY;
+use belim_core::types::{Pose, SKELETON};
+use egui::{Color32, Rect, pos2, vec2};
+use glow::HasContext as _;
+use glutin::config::ConfigTemplateBuilder;
+use glutin::context::{
+    ContextApi, ContextAttributesBuilder, NotCurrentGlContext as _, PossiblyCurrentContext,
+};
+use glutin::display::{GetGlDisplay as _, GlDisplay as _};
+use glutin::surface::{
+    GlSurface as _, Surface, SurfaceAttributesBuilder, SwapInterval, WindowSurface,
+};
+use glutin_winit::{ApiPreference, DisplayBuilder};
+use std::num::NonZeroU32;
+use std::path::Path;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+use winit::dpi::LogicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::ActiveEventLoop;
+use winit::raw_window_handle::HasWindowHandle as _;
+use winit::window::WindowId;
+
+/// What the window shows. The app owns all of it.
+pub struct View<'a> {
+    pub cfg: &'a Config,
+    pub status: &'a Status,
+    pub cameras: &'a [CameraEntry],
+    /// Whether closing the window leaves the app running in the tray.
+    pub in_tray: bool,
+    pub sounds_dir: &'a Path,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Main,
+    Settings,
+}
+
+/// What the window remembers between frames.
+#[derive(Default)]
+struct UiState {
+    page: Page,
+    /// The break slider's value. It differs from the config while the slider is dragged.
+    break_min: u32,
+    /// The config's break interval when `break_min` was last taken from it.
+    break_seen: Option<u32>,
+    /// Sound files offered on the settings page; `None` until the folder has been read.
+    sounds: Option<Vec<String>>,
+}
+
+pub struct Window {
+    egui: egui_glow::EguiGlow,
+    gl: Arc<glow::Context>,
+    surface: Surface<WindowSurface>,
+    context: PossiblyCurrentContext,
+    preview: SharedPreview,
+    /// The camera frame as a texture, and the pose seen in it.
+    texture: Option<egui::TextureHandle>,
+    pose: Option<Pose>,
+    /// `Preview::seq` of the frame in `texture`.
+    seq: u64,
+    ui: UiState,
+    // Last, so it is dropped after the surface that draws into it.
+    window: winit::window::Window,
+}
+
+fn nonzero(v: u32) -> NonZeroU32 {
+    NonZeroU32::new(v).unwrap_or(NonZeroU32::MIN)
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+impl Window {
+    /// Create the window. `request_repaint` is called (from any thread) when the UI wants to
+    /// be drawn again after the given delay.
+    pub fn open(
+        event_loop: &ActiveEventLoop,
+        preview: SharedPreview,
+        request_repaint: impl Fn(Duration) + Send + Sync + 'static,
+    ) -> Result<Window> {
+        let attributes = winit::window::Window::default_attributes()
+            .with_title(APP_NAME)
+            .with_inner_size(LogicalSize::new(980.0, 700.0))
+            .with_min_inner_size(LogicalSize::new(760.0, 660.0));
+        let template = ConfigTemplateBuilder::new()
+            .with_depth_size(0)
+            .with_stencil_size(0)
+            .with_transparency(false);
+        let (window, config) = DisplayBuilder::new()
+            .with_preference(ApiPreference::FallbackEgl)
+            .with_window_attributes(Some(attributes.clone()))
+            .build(event_loop, template, |mut configs| {
+                configs.next().expect("glutin offers at least one config")
+            })
+            .map_err(|e| anyhow!("no OpenGL display: {e}"))?;
+        let display = config.display();
+        let window = match window {
+            Some(w) => w,
+            None => glutin_winit::finalize_window(event_loop, attributes, &config)?,
+        };
+        let handle = window.window_handle()?.as_raw();
+
+        // SAFETY: `handle` belongs to `window`, which outlives the context and the surface
+        // made from it: it is the last field of `Window`.
+        let (context, surface) = unsafe {
+            let desktop = ContextAttributesBuilder::new().build(Some(handle));
+            let gles = ContextAttributesBuilder::new()
+                .with_context_api(ContextApi::Gles(None))
+                .build(Some(handle));
+            let context = display
+                .create_context(&config, &desktop)
+                .or_else(|_| display.create_context(&config, &gles))
+                .context("creating the OpenGL context")?;
+            let size = window.inner_size();
+            let attributes = SurfaceAttributesBuilder::<WindowSurface>::new().build(
+                handle,
+                nonzero(size.width),
+                nonzero(size.height),
+            );
+            let surface = display
+                .create_window_surface(&config, &attributes)
+                .context("creating the OpenGL surface")?;
+            (context, surface)
+        };
+        let context = context.make_current(&surface)?;
+        if let Err(e) = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN)) {
+            log::debug!("vsync unavailable: {e}");
+        }
+        // SAFETY: the context is current on this thread, and `display` created it.
+        let gl = Arc::new(unsafe {
+            glow::Context::from_loader_function_cstr(|name| display.get_proc_address(name))
+        });
+
+        let egui = egui_glow::EguiGlow::new(event_loop, gl.clone(), None, None, true);
+        egui.egui_ctx.set_zoom_factor(1.15);
+        egui.egui_ctx
+            .set_request_repaint_callback(move |info| request_repaint(info.delay));
+        let this = Window {
+            egui,
+            gl,
+            surface,
+            context,
+            preview,
+            texture: None,
+            pose: None,
+            seq: 0,
+            ui: UiState::default(),
+            window,
+        };
+        this.sync_system_theme();
+        Ok(this)
+    }
+
+    pub fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    pub fn focus(&self) {
+        self.window.focus_window();
+    }
+
+    pub fn request_redraw(&self) {
+        self.window.request_redraw();
+    }
+
+    /// Tell the UI whether the desktop is dark, where the window library does not report it.
+    fn sync_system_theme(&self) {
+        if let Some(dark) = platform::system_dark() {
+            let theme = if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            };
+            self.egui.egui_ctx.options_mut(|o| o.fallback_theme = theme);
+        }
+    }
+
+    /// Feed a window event to the UI.
+    pub fn on_event(&mut self, event: &WindowEvent) {
+        // The user may have changed the desktop theme or the sounds folder meanwhile.
+        if let WindowEvent::Focused(true) = event {
+            self.sync_system_theme();
+            self.ui.sounds = None;
+        }
+        if let WindowEvent::Resized(size) = event {
+            self.surface
+                .resize(&self.context, nonzero(size.width), nonzero(size.height));
+        }
+        if self.egui.on_window_event(&self.window, event).repaint {
+            self.window.request_redraw();
+        }
+    }
+
+    /// Draw one frame. Returns what the user asked for.
+    pub fn redraw(&mut self, view: &View) -> Vec<Action> {
+        self.sync_preview();
+        let mut actions = Vec::new();
+        self.egui.egui_ctx.set_theme(match view.cfg.app.theme {
+            Theme::System => egui::ThemePreference::System,
+            Theme::Light => egui::ThemePreference::Light,
+            Theme::Dark => egui::ThemePreference::Dark,
+        });
+        let texture = self.texture.as_ref();
+        let pose = self.pose.as_ref().filter(|_| view.cfg.app.show_skeleton);
+        let state = &mut self.ui;
+        self.egui.run(&self.window, |ui| {
+            draw(ui, view, state, texture, pose, &mut actions);
+        });
+        // SAFETY: the context made current in `open` stays current on this thread.
+        unsafe {
+            self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            self.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        self.egui.paint(&self.window);
+        if let Err(e) = self.surface.swap_buffers(&self.context) {
+            log::warn!("presenting the window: {e}");
+        }
+        actions
+    }
+
+    /// Upload the shared camera frame as a texture if it changed.
+    fn sync_preview(&mut self) {
+        let image = {
+            let p = self.preview.lock().unwrap_or_else(PoisonError::into_inner);
+            if p.seq == self.seq {
+                return;
+            }
+            self.seq = p.seq;
+            self.pose = p.pose.clone();
+            (p.frame.width > 0)
+                .then(|| egui::ColorImage::from_rgb([p.frame.width, p.frame.height], &p.frame.data))
+        };
+        let options = egui::TextureOptions::LINEAR;
+        match (image, &mut self.texture) {
+            (None, texture) => *texture = None,
+            (Some(image), Some(texture)) => texture.set(image, options),
+            (Some(image), texture @ None) => {
+                *texture = Some(self.egui.egui_ctx.load_texture("camera", image, options));
+            }
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.texture = None;
+        self.egui.destroy();
+    }
+}
+
+fn draw(
+    root: &mut egui::Ui,
+    view: &View,
+    state: &mut UiState,
+    texture: Option<&egui::TextureHandle>,
+    pose: Option<&Pose>,
+    actions: &mut Vec<Action>,
+) {
+    // egui may run a frame's UI twice; only the last pass counts.
+    actions.clear();
+    egui::Panel::left("controls")
+        .resizable(false)
+        .exact_size(320.0)
+        .show(root, |ui| match state.page {
+            Page::Main => controls(ui, view, state, actions),
+            Page::Settings => settings(ui, view, state, actions),
+        });
+    egui::CentralPanel::default().show(root, |ui| preview(ui, view.status, texture, pose));
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(14.0);
+    ui.strong(title);
+    ui.add_space(2.0);
+}
+
+/// The app mark: a seated figure's head and shoulders on the "good posture" green.
+fn logo(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter();
+    let centre = rect.center();
+    painter.circle_filled(centre, size / 2.0, rgb(colour(Indicator::Good)));
+    painter.circle_filled(centre - vec2(0.0, 0.2 * size), 0.14 * size, Color32::WHITE);
+    let shoulders = Rect::from_center_size(
+        centre + vec2(0.0, 0.2 * size),
+        vec2(0.52 * size, 0.26 * size),
+    );
+    painter.rect_filled(shoulders, 0.13 * size, Color32::WHITE);
+}
+
+fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        logo(ui, 48.0);
+        ui.vertical(|ui| {
+            ui.add_space(4.0);
+            ui.heading(format!("Welcome to {APP_NAME}"));
+            ui.label("Posture and break reminders");
+        });
+    });
+    ui.add_space(8.0);
+    ui.label(format!(
+        "{APP_NAME} watches how you sit and reminds you when you slouch or need a break. \
+         The video never leaves this computer."
+    ));
+
+    section(ui, "Camera");
+    let selected = view.cfg.camera.index;
+    let current = match view.cameras.iter().find(|c| c.index == selected) {
+        Some(c) => c.name.clone(),
+        None if view.cameras.is_empty() => "No camera found".to_string(),
+        None => format!("Camera {selected} (not connected)"),
+    };
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("camera")
+            .selected_text(current)
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                for c in view.cameras {
+                    let chosen = c.index == selected;
+                    if ui.selectable_label(chosen, c.name.as_str()).clicked() && !chosen {
+                        actions.push(Action::SelectCamera(c.index));
+                    }
+                }
+            });
+        if ui.button("Refresh").clicked() {
+            actions.push(Action::RefreshCameras);
+        }
+    });
+    let mut lines = view.cfg.app.show_skeleton;
+    if ui.checkbox(&mut lines, "Show detection lines").changed() {
+        actions.push(Action::ShowSkeleton(lines));
+    }
+
+    section(ui, "Status");
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(dot.center(), 5.0, rgb(colour(view.status.indicator)));
+        ui.strong(&view.status.headline);
+    });
+    // Always present, so the controls below keep their place when the detail comes and goes.
+    ui.label(view.status.detail.as_deref().unwrap_or(""));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let calibrate = ui
+            .button("Calibrate")
+            .on_hover_text("Sit up straight first. It takes about 13 seconds.");
+        if calibrate.clicked() {
+            actions.push(Action::Calibrate);
+        }
+        if view.status.indicator == Indicator::Paused {
+            if ui.button("Resume").clicked() {
+                actions.push(Action::Resume);
+            }
+        } else if ui.button("Pause 30 min").clicked() {
+            actions.push(Action::Pause(Duration::from_secs(30 * 60)));
+        }
+    });
+
+    section(ui, "Sensitivity");
+    ui.horizontal(|ui| {
+        for (s, label) in SENSITIVITIES {
+            let chosen = view.cfg.posture.sensitivity == s;
+            if ui.selectable_label(chosen, label).clicked() && !chosen {
+                actions.push(Action::Sensitivity(s));
+            }
+        }
+    });
+
+    section(ui, "Break reminder");
+    let saved = view.cfg.breaks.interval_min;
+    if state.break_seen != Some(saved) {
+        state.break_seen = Some(saved);
+        state.break_min = saved;
+    }
+    // Hours and minutes on wheels, like a phone's timer.
+    let (mut hours, mut minutes) = (state.break_min / 60, state.break_min % 60);
+    let max_hours = BREAK_INTERVAL_MAX_MIN / 60;
+    let mut turning = false;
+    ui.horizontal(|ui| {
+        turning |= wheel(ui, "break hours", &mut hours, max_hours);
+        ui.label("hours");
+        ui.add_space(10.0);
+        // At the longest interval there are no minutes left to add.
+        let max_minutes = if hours == max_hours { 0 } else { 59 };
+        turning |= wheel(ui, "break minutes", &mut minutes, max_minutes);
+        ui.label("min");
+    });
+    state.break_min = (hours * 60 + minutes).min(BREAK_INTERVAL_MAX_MIN);
+    // Apply once the wheels rest, not at every step of a spin.
+    if !turning && state.break_min != saved {
+        actions.push(Action::BreakInterval(state.break_min));
+    }
+    ui.weak(match state.break_min {
+        0 => "Break reminders are off.".to_string(),
+        _ => "Scroll or drag the wheels. 0 turns reminders off.".to_string(),
+    });
+
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+        ui.add_space(8.0);
+        if view.in_tray {
+            ui.weak(format!(
+                "Closing this window keeps {APP_NAME} running in the tray."
+            ));
+        }
+        ui.weak("A posture reminder, not a medical device.");
+        ui.add_space(6.0);
+        if ui.button("⚙ Settings").clicked() {
+            state.page = Page::Settings;
+        }
+    });
+}
+
+/// A picker wheel for a number in `0..=max`: the value sits in the middle row with its
+/// neighbours above and below. Scroll or drag to turn it, or click a neighbour to step to it.
+/// Returns whether it is being turned right now.
+fn wheel(ui: &mut egui::Ui, name: &str, value: &mut u32, max: u32) -> bool {
+    const ROW: f32 = 26.0;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(52.0, 3.0 * ROW), egui::Sense::click_and_drag());
+    let id = ui.id().with(name);
+    *value = (*value).min(max);
+
+    // While turning, the wheel sits at a fractional position between two values.
+    let mut position = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(*value as f32);
+    let scroll = if response.hovered() {
+        ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y))
+    } else {
+        0.0
+    };
+    let moved = response.drag_delta().y + scroll;
+    let turning = response.dragged() || moved != 0.0;
+    if turning {
+        position = (position - moved / ROW).clamp(0.0, max as f32);
+        *value = position.round() as u32;
+    } else {
+        if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            let step = ((at.y - rect.center().y) / ROW).round() as i64;
+            *value = (i64::from(*value) + step).clamp(0, i64::from(max)) as u32;
+        }
+        // At rest the wheel snaps to the value.
+        position = *value as f32;
+    }
+    ui.data_mut(|d| d.insert_temp(id, position));
+
+    let visuals = ui.visuals();
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0, visuals.extreme_bg_color);
+    let band = Rect::from_center_size(rect.center(), vec2(rect.width(), ROW));
+    painter.rect_filled(band, 6.0, visuals.selection.bg_fill.gamma_multiply(0.35));
+    let nearest = position.round() as i64;
+    for shown in (nearest - 2)..=(nearest + 2) {
+        if !(0..=i64::from(max)).contains(&shown) {
+            continue;
+        }
+        let y = rect.center().y + (shown as f32 - position) * ROW;
+        let (size, colour) = if shown == nearest {
+            (18.0, visuals.strong_text_color())
+        } else {
+            (14.0, visuals.weak_text_color())
+        };
+        painter.text(
+            pos2(rect.center().x, y),
+            egui::Align2::CENTER_CENTER,
+            shown,
+            egui::FontId::proportional(size),
+            colour,
+        );
+    }
+    turning
+}
+
+/// The settings page: appearance, alert sounds and start at login.
+fn settings(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui.button("⏴ Back").clicked() {
+            state.page = Page::Main;
+        }
+        ui.heading("Settings");
+    });
+
+    section(ui, "Appearance");
+    ui.horizontal(|ui| {
+        for (theme, label) in [
+            (Theme::System, "System"),
+            (Theme::Light, "Light"),
+            (Theme::Dark, "Dark"),
+        ] {
+            let chosen = view.cfg.app.theme == theme;
+            if ui.selectable_label(chosen, label).clicked() && !chosen {
+                actions.push(Action::Theme(theme));
+            }
+        }
+    });
+
+    section(ui, "Alert sounds");
+    let sounds = state
+        .sounds
+        .get_or_insert_with(|| sound::list(view.sounds_dir));
+    egui::Grid::new("sounds")
+        .num_columns(3)
+        .spacing([8.0, 6.0])
+        .show(ui, |ui| {
+            for (label, alert, current) in [
+                ("Bad posture", Alert::Posture, &view.cfg.app.posture_sound),
+                ("Break time", Alert::Break, &view.cfg.app.break_sound),
+            ] {
+                ui.label(label);
+                let shown = match current.as_str() {
+                    "" => "None",
+                    name => sound::title(name),
+                };
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(shown)
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        let none = current.is_empty();
+                        if ui.selectable_label(none, "None").clicked() && !none {
+                            actions.push(Action::Sound(alert, String::new()));
+                        }
+                        for name in sounds.iter() {
+                            let chosen = name == current;
+                            if ui.selectable_label(chosen, sound::title(name)).clicked() && !chosen
+                            {
+                                actions.push(Action::Sound(alert, name.clone()));
+                            }
+                        }
+                    });
+                let play = ui
+                    .add_enabled(!current.is_empty(), egui::Button::new("▶"))
+                    .on_hover_text("Play this sound");
+                if play.clicked() {
+                    actions.push(Action::PlaySound(current.clone()));
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(4.0);
+    ui.weak(
+        "To use your own sound, copy a .wav, .ogg or .mp3 file into the sounds folder. \
+         It then appears in the lists above.",
+    );
+    ui.add_space(2.0);
+    if ui.button("Open sounds folder").clicked() {
+        actions.push(Action::OpenSounds);
+    }
+
+    section(ui, "General");
+    let mut at_login = view.cfg.app.start_at_login;
+    if ui.checkbox(&mut at_login, "Start at login").changed() {
+        actions.push(Action::ToggleStartAtLogin);
+    }
+}
+
+/// The camera frame, mirrored like a mirror, with the detected skeleton on top.
+fn preview(
+    ui: &mut egui::Ui,
+    status: &Status,
+    texture: Option<&egui::TextureHandle>,
+    pose: Option<&Pose>,
+) {
+    let area = ui.available_rect_before_wrap();
+    ui.allocate_rect(area, egui::Sense::hover());
+    let painter = ui.painter_at(area);
+    let Some(texture) = texture else {
+        painter.text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            &status.headline,
+            egui::FontId::proportional(16.0),
+            ui.visuals().weak_text_color(),
+        );
+        return;
+    };
+    let size = texture.size_vec2();
+    let scale = (area.width() / size.x).min(area.height() / size.y);
+    let rect = Rect::from_center_size(area.center(), size * scale);
+    let mirrored = Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0));
+    painter.image(texture.id(), rect, mirrored, Color32::WHITE);
+
+    let Some(pose) = pose else {
+        return;
+    };
+    // Body points outside the picture are not drawn over the empty margin.
+    let painter = painter.with_clip_rect(rect);
+    // Landmarks are in frame pixels; the frame is drawn mirrored.
+    let at = |i: usize| {
+        let p = pose.point(i);
+        pos2(rect.right() - p.x * scale, rect.top() + p.y * scale)
+    };
+    let colour = rgb(colour(status.indicator));
+    let visible = |i: usize| pose.visible(i, MIN_VISIBILITY);
+    for (a, b) in SKELETON {
+        if visible(a) && visible(b) {
+            painter.line_segment([at(a), at(b)], egui::Stroke::new(2.5, colour));
+        }
+    }
+    for i in SKELETON.iter().flat_map(|&(a, b)| [a, b]) {
+        if visible(i) {
+            painter.circle_filled(at(i), 4.0, colour);
+            painter.circle_stroke(at(i), 4.0, egui::Stroke::new(1.0, Color32::WHITE));
+        }
+    }
+}

@@ -102,11 +102,29 @@ pub struct PrivacyConfig {
     pub show_preview: bool,
 }
 
+/// Window colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Follow the desktop's light or dark setting.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub start_at_login: bool,
     pub notifications: bool,
+    pub theme: Theme,
+    /// Draw the detected body lines over the camera picture in the window.
+    pub show_skeleton: bool,
+    /// Sound played with a posture alert: a file name in the sounds folder, or empty for none.
+    pub posture_sound: String,
+    /// Sound played with a break reminder, like `posture_sound`.
+    pub break_sound: String,
 }
 
 impl Default for AppConfig {
@@ -114,12 +132,19 @@ impl Default for AppConfig {
         Self {
             start_at_login: false,
             notifications: true,
+            theme: Theme::System,
+            show_skeleton: true,
+            posture_sound: crate::sound::SAD_TROMBONE.into(),
+            break_sound: crate::sound::BELL.into(),
         }
     }
 }
 
 /// Break interval options offered in the tray menu, minutes.
 pub const BREAK_INTERVALS_MIN: [u32; 3] = [30, 45, 60];
+
+/// Longest break interval, minutes. An interval of 0 turns break reminders off.
+pub const BREAK_INTERVAL_MAX_MIN: u32 = 180;
 
 impl Config {
     pub fn temporal(&self) -> TemporalConfig {
@@ -133,7 +158,11 @@ impl Config {
 
     pub fn breaks(&self) -> BreakConfig {
         BreakConfig {
-            interval_s: self.breaks.interval_min as f64 * 60.0,
+            // 0 means "never": an infinite interval is never due.
+            interval_s: match self.breaks.interval_min {
+                0 => f64::INFINITY,
+                min => min as f64 * 60.0,
+            },
             away_reset_s: self.breaks.away_reset_min as f64 * 60.0,
             snooze_s: self.breaks.snooze_min as f64 * 60.0,
         }
@@ -292,8 +321,8 @@ impl Config {
         check(
             "breaks.interval_min",
             &mut b.interval_min,
-            1,
-            480,
+            0,
+            BREAK_INTERVAL_MAX_MIN,
             d.breaks.interval_min,
         );
         check(
@@ -313,6 +342,16 @@ impl Config {
         if p.learned_model.contains(['/', '\\']) || p.learned_model.contains("..") {
             log::warn!("config posture.learned_model must be a file name in the models folder");
             p.learned_model = d.posture.learned_model;
+        }
+        let a = &mut self.app;
+        for (name, sound, def) in [
+            ("posture_sound", &mut a.posture_sound, d.app.posture_sound),
+            ("break_sound", &mut a.break_sound, d.app.break_sound),
+        ] {
+            if !crate::sound::is_file_name(sound) {
+                log::warn!("config app.{name} must be a file name in the sounds folder");
+                *sound = def;
+            }
         }
     }
 }
@@ -351,10 +390,26 @@ fn merge(mut defaults: toml::Table, user: toml::Table, prefix: &str) -> toml::Ta
     defaults
 }
 
-/// Platform directories for config and data.
+/// Where the app keeps its files.
 pub struct Dirs {
     pub config_file: PathBuf,
     pub data_dir: PathBuf,
+    /// Folder with the pose models.
+    pub models_dir: PathBuf,
+}
+
+/// The `models` folder next to the executable, or in a parent folder when running from a
+/// build tree (`target/release/belim` finds the repository's `models`).
+fn find_models_dir() -> PathBuf {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    exe_dir
+        .ancestors()
+        .map(|dir| dir.join("models"))
+        .find(|dir| dir.join(belim_core::pipeline::DETECTOR_FILE).is_file())
+        .unwrap_or_else(|| exe_dir.join("models"))
 }
 
 impl Dirs {
@@ -364,11 +419,17 @@ impl Dirs {
         Ok(Dirs {
             config_file: pd.config_dir().join("config.toml"),
             data_dir: pd.data_dir().to_path_buf(),
+            models_dir: find_models_dir(),
         })
     }
 
     pub fn baseline_file(&self) -> PathBuf {
         self.data_dir.join("baseline.json")
+    }
+
+    /// Folder with the alert sounds: the built-in ones and any the user adds.
+    pub fn sounds_dir(&self) -> PathBuf {
+        self.data_dir.join("sounds")
     }
 }
 
@@ -404,6 +465,25 @@ mod tests {
         assert_eq!(cfg.posture.alert_delay_s, 45); // wrong type
         assert_eq!(cfg.posture.thresholds.shoulder_tilt_deg, 10.0); // integer accepted
         assert_eq!(cfg.breaks.interval_min, 30);
+    }
+
+    #[test]
+    fn break_interval_is_0_to_180_and_0_means_never() {
+        let cfg = Config::parse_lenient("[breaks]\ninterval_min = 0\n");
+        assert_eq!(cfg.breaks.interval_min, 0);
+        assert_eq!(cfg.breaks().interval_s, f64::INFINITY);
+        let cfg = Config::parse_lenient("[breaks]\ninterval_min = 180\n");
+        assert_eq!(cfg.breaks().interval_s, 180.0 * 60.0);
+        let cfg = Config::parse_lenient("[breaks]\ninterval_min = 181\n");
+        assert_eq!(cfg.breaks.interval_min, 45);
+    }
+
+    #[test]
+    fn sound_cannot_escape_sounds_dir() {
+        let cfg =
+            Config::parse_lenient("[app]\nposture_sound = \"../x.wav\"\nbreak_sound = \"\"\n");
+        assert_eq!(cfg.app.posture_sound, crate::sound::SAD_TROMBONE);
+        assert_eq!(cfg.app.break_sound, "");
     }
 
     #[test]
