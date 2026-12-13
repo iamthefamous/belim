@@ -10,3 +10,11 @@
 /CLAUDE.md
 /CLAUDE.local.md
 .claude/
+/ml/yolo/runs/*
+!/ml/yolo/runs/posture/
+/ml/yolo/runs/posture/weights/last.pt
+/ml/yolo/*.pt
+/ml/yolo/.env
+/presentation/node_modules/
+/presentation/assets/_val/
+__pycache__/

@@ -1,0 +1,23 @@
+# YOLO posture detection
+
+Course project (YOLO object detection on a real problem) and the YOLO comparison model for the
+Belim final report. Classes: `good`, `forward_head`, `head_down`, `side_lean` (matching
+`belim-core`'s `Label`, with `leaning_in` folded into `forward_head`) and `phone`.
+
+This folder uses Ultralytics YOLO, which is AGPL-3.0, so the code here is AGPL-3.0. The Belim app
+does not load YOLO and stays MIT or Apache-2.0.
+
+## Reproduce
+
+Run from `ml/yolo/` with the `ml/.venv` environment (Python 3.12, see `requirements.txt`).
+
+1. `python capture.py s1 --target 8`: webcam photos, keys 1-4 pick the posture. Repeat per session.
+2. `python prelabel.py --valid s4 --test s5`: builds `ml/data/webcam-yolo.zip` with boxes from a
+   COCO-pretrained YOLO (largest person gets the posture class, cell phones get `phone`). Splits
+   are by session, so near-identical frames never land in both train and test.
+3. Upload the zip to Roboflow, check and fix every box, generate a version, export as YOLOv11.
+4. `python train.py <export>/data.yaml`: trains on CPU, then evaluates `best.pt` on the test split.
+   Settings, including augmentation, are in `runs/posture/args.yaml`.
+5. `python demo.py --source 0`: webcam demo with ByteTrack, bad-posture timers and a text-neck warning.
+6. Slides: from `presentation/`, run `../ml/.venv/bin/python make_assets.py` (numbers and images from
+   `best.pt`), then `npm install` and `NODE_PATH=node_modules node build_deck.js <pptx skill>/scripts/apply_theme.js`.
