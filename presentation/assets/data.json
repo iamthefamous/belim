@@ -3,8 +3,7 @@
     "good": "0F7C78",
     "forward_head": "E4572E",
     "head_down": "D99A2B",
-    "side_lean": "3A7CA5",
-    "phone": "8E4585"
+    "side_lean": "3A7CA5"
   },
   "class_examples": {
     "good": "class_good.jpg",
@@ -17,293 +16,230 @@
     "s2": "session_s2.jpg",
     "s3": "session_s3.jpg",
     "s4": "session_s4.jpg",
-    "s5": "session_s5.jpg"
+    "s5": "session_s5.jpg",
+    "s6": "session_s6.jpg"
   },
   "annotation_example": "annotation_example.jpg",
   "hero_image": "hero_prediction.jpg",
   "failure_examples": [
     {
       "file": "failure_0.jpg",
-      "truth": "forward_head",
-      "pred": "good"
+      "truth": "good",
+      "pred": "forward_head"
     },
     {
       "file": "failure_1.jpg",
       "truth": "head_down",
-      "pred": "good"
+      "pred": "forward_head"
     }
   ],
   "split_counts": {
-    "train": 96,
+    "train": 293,
     "valid": 32,
     "test": 32
   },
+  "session_counts": {
+    "s1": 32,
+    "s2": 32,
+    "s3": 32,
+    "s4": 32,
+    "s5": 32,
+    "s6": 197
+  },
   "test": {
-    "map50": 0.487,
-    "map50_95": 0.305,
-    "precision": 0.279,
-    "recall": 0.493,
+    "map50": 0.574,
+    "map50_95": 0.373,
+    "precision": 0.579,
+    "recall": 0.604,
     "per_class": {
       "forward_head": {
-        "precision": 0.0,
-        "recall": 0.0,
-        "map50": 0.421,
-        "map50_95": 0.369
+        "precision": 0.159,
+        "recall": 0.5,
+        "map50": 0.187,
+        "map50_95": 0.169
       },
       "good": {
-        "precision": 0.198,
+        "precision": 0.817,
         "recall": 1.0,
-        "map50": 0.8,
-        "map50_95": 0.599
+        "map50": 1.0,
+        "map50_95": 0.735
       },
       "head_down": {
         "precision": 1.0,
-        "recall": 0.839,
-        "map50": 1.0,
-        "map50_95": 0.418
-      },
-      "phone": {
-        "precision": 0.0,
-        "recall": 0.0,
-        "map50": 0.0,
-        "map50_95": 0.0
+        "recall": 0.166,
+        "map50": 0.389,
+        "map50_95": 0.043
       },
       "side_lean": {
-        "precision": 0.195,
-        "recall": 0.625,
-        "map50": 0.212,
-        "map50_95": 0.137
+        "precision": 0.341,
+        "recall": 0.75,
+        "map50": 0.72,
+        "map50_95": 0.546
       }
     },
-    "posture_correct": 9,
+    "posture_correct": 16,
     "posture_total": 32,
-    "phone_found": 0,
-    "phone_total": 8,
-    "inference_ms": 29.5,
+    "inference_ms": 39.9,
     "per_image": [
       {
-        "image": "s5_forward_head_171506_612235_jpg.rf.2f9b495069913fa167785841b76e8a57.jpg",
+        "image": "s5_forward_head_171506_612235_jpg.rf.784aad583fa03ca1a38f9548d90a296e.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171507_644317_jpg.rf.c79409e1d7f16cb3037dd3aaec227915.jpg",
+        "image": "s5_forward_head_171507_644317_jpg.rf.2af7b4dbbaebdcd9f630b1e0c8595a64.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171508_672172_jpg.rf.fac4c13723bc18d851ce58257b5a4e72.jpg",
+        "image": "s5_forward_head_171508_672172_jpg.rf.c119a0689cea415a7225fb268910f2bb.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171509_672280_jpg.rf.35b6ef500f644769bfe3d422cb94bb15.jpg",
+        "image": "s5_forward_head_171509_672280_jpg.rf.8f0e8d8ad8ec5fbe001d790f242a4222.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171510_700318_jpg.rf.99097c8cc8142a5cdd0e1c3a8eb425c8.jpg",
+        "image": "s5_forward_head_171510_700318_jpg.rf.fed6007611beb5a7a8132ab250e965a6.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171511_732288_jpg.rf.b40b6618495b6ee1120b929a52000b3b.jpg",
+        "image": "s5_forward_head_171511_732288_jpg.rf.01d1ae610aca76a39cc29e4acf6ace9f.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171512_760189_jpg.rf.ec18f53792b8300412be919152be0503.jpg",
+        "image": "s5_forward_head_171512_760189_jpg.rf.28de5d443eaf1cdd60850490558f34c8.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_forward_head_171513_792348_jpg.rf.098a5011796bfe3ba2239a306dbcf27e.jpg",
+        "image": "s5_forward_head_171513_792348_jpg.rf.fcd146894fd7c7a99375a3308ea313ee.jpg",
         "truth": "forward_head",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_good_171455_716470_jpg.rf.73c6a0c119d95110960b3ae3af2f87cf.jpg",
+        "image": "s5_good_171455_716470_jpg.rf.8f228dcccd542467580c3b943a027bc8.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "good"
       },
       {
-        "image": "s5_good_171456_743983_jpg.rf.fde8e7311d073eb8bc2b8da94963bd93.jpg",
+        "image": "s5_good_171456_743983_jpg.rf.7068f44d9fe086d40600714bb38343a3.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "good"
       },
       {
-        "image": "s5_good_171457_776140_jpg.rf.0ba2263bafe8b55d074269fab23b06bb.jpg",
+        "image": "s5_good_171457_776140_jpg.rf.780f635e0926dc3071af27e8c470f0f5.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_good_171458_803981_jpg.rf.70ba1c79e04ba4875636f7e57300d17c.jpg",
+        "image": "s5_good_171458_803981_jpg.rf.2db1e44519924a879e8e64d63b95869c.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "good"
       },
       {
-        "image": "s5_good_171459_836042_jpg.rf.a166f8e249a71bfc7a9d547329be87f2.jpg",
+        "image": "s5_good_171459_836042_jpg.rf.b00c7d6751271520229283d1b1bf84c3.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_good_171500_864139_jpg.rf.448a865f87839280e6f8212b503d569b.jpg",
+        "image": "s5_good_171500_864139_jpg.rf.4d408e1d3fe4bf5ea4a23059267c981f.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_good_171501_896040_jpg.rf.f3ebb4364a921d9e79788b382bb7164e.jpg",
+        "image": "s5_good_171501_896040_jpg.rf.986e31b30b7b7db9bb87bfd69c3ef7f6.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "good"
       },
       {
-        "image": "s5_good_171502_924035_jpg.rf.9dcd33525f910aad50001d3af971bf25.jpg",
+        "image": "s5_good_171502_924035_jpg.rf.4954fdb3a2e19f2eb0412e7d0f8c9d6a.jpg",
         "truth": "good",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "good"
       },
       {
-        "image": "s5_head_down_171521_964591_jpg.rf.b018c57b18458292fb126484ab6cfa9d.jpg",
+        "image": "s5_head_down_171521_964591_jpg.rf.1e069d1ec7c207ee0d3d41749f483d39.jpg",
         "truth": "head_down",
-        "pred": "good",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171522_996512_jpg.rf.efb10def9956e135ac6932cda7fae3d2.jpg",
+        "image": "s5_head_down_171522_996512_jpg.rf.553009b4da2d3705b33f0117417eccda.jpg",
         "truth": "head_down",
-        "pred": "missed",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171524_023914_jpg.rf.295c9c20904785531c86ab49daefbc02.jpg",
+        "image": "s5_head_down_171524_023914_jpg.rf.01b27468e6ecbd6a424d167a35f95cd5.jpg",
         "truth": "head_down",
-        "pred": "missed",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171525_056511_jpg.rf.529740616e92a040558afc67638b026c.jpg",
+        "image": "s5_head_down_171525_056511_jpg.rf.337233181b8351cc04a81d52908b2a2a.jpg",
         "truth": "head_down",
-        "pred": "missed",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171526_084606_jpg.rf.65dd53a40727ff4d4cdb5bdf6d67f56c.jpg",
+        "image": "s5_head_down_171526_084606_jpg.rf.02bbe61de862072d11e129aadae2bc65.jpg",
         "truth": "head_down",
-        "pred": "missed",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171527_116501_jpg.rf.d5b87392ae74e8c85982f66396612c88.jpg",
+        "image": "s5_head_down_171527_116501_jpg.rf.20359282e5ba8b07bd7e6473872615a9.jpg",
         "truth": "head_down",
-        "pred": "missed",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171528_144546_jpg.rf.c6f7fbf626ce095cd0307fff0b7a9f39.jpg",
+        "image": "s5_head_down_171528_144546_jpg.rf.ab38517c0fb16494ea41aa95ffe4025b.jpg",
         "truth": "head_down",
-        "pred": "missed",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_head_down_171529_176502_jpg.rf.79e42e02661c7270ca906522297bf3b1.jpg",
+        "image": "s5_head_down_171529_176502_jpg.rf.41549db0e9a363b84e0cb248427694bb.jpg",
         "truth": "head_down",
-        "pred": "head_down",
-        "phone_true": true,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_side_lean_171536_684715_jpg.rf.db41672ef555d0c11096be0ebfcd4d16.jpg",
+        "image": "s5_side_lean_171536_684715_jpg.rf.251601692676376651a537f655875725.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_side_lean_171537_716691_jpg.rf.4532bf21c9da4e69fea5ca82fe38c903.jpg",
+        "image": "s5_side_lean_171537_716691_jpg.rf.d6cc772c4dbb153c226c32cdbd5abd60.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_side_lean_171538_744411_jpg.rf.d63c5ec93be590729ea09a4959f1d8bf.jpg",
+        "image": "s5_side_lean_171538_744411_jpg.rf.1c7803319d7a39353a86c9ab04a786a8.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_side_lean_171539_776803_jpg.rf.d93375e3400e9c62fec1932a423ca463.jpg",
+        "image": "s5_side_lean_171539_776803_jpg.rf.27a449a3abd307ff299d146abea41f2a.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "forward_head"
       },
       {
-        "image": "s5_side_lean_171540_804510_jpg.rf.f1342164c97e7b7870702c6c01829df2.jpg",
+        "image": "s5_side_lean_171540_804510_jpg.rf.db8293b5672ca32fe18f9640208f9b40.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "side_lean"
       },
       {
-        "image": "s5_side_lean_171541_804709_jpg.rf.d6dd57877bc9840cc30af4f9446698b3.jpg",
+        "image": "s5_side_lean_171541_804709_jpg.rf.e61f4c47de29d1f0c152de549696e77e.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "side_lean"
       },
       {
-        "image": "s5_side_lean_171542_831614_jpg.rf.e9c8c87eaf508ad96281e4dd3cddfa64.jpg",
+        "image": "s5_side_lean_171542_831614_jpg.rf.16f04492d8a2f06d9561e32f72ab58a3.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "good"
       },
       {
-        "image": "s5_side_lean_171543_864700_jpg.rf.3a1ffe93b81b1f336cda7733983aaf8d.jpg",
+        "image": "s5_side_lean_171543_864700_jpg.rf.9128a0bbcc19e192c11a96178878b371.jpg",
         "truth": "side_lean",
-        "pred": "good",
-        "phone_true": false,
-        "phone_pred": false
+        "pred": "side_lean"
       }
     ]
   },
@@ -369,165 +305,135 @@
       58,
       59,
       60,
-      61,
-      62,
-      63,
-      64,
-      65,
-      66,
-      67,
-      68,
-      69,
-      70,
-      71
+      61
     ],
     "val_map50": [
-      0.287,
-      0.44,
-      0.366,
-      0.142,
-      0.019,
-      0.012,
-      0.301,
-      0.8,
-      0.66,
-      0.575,
-      0.432,
-      0.517,
-      0.17,
-      0.084,
-      0.54,
-      0.736,
-      0.817,
-      0.969,
-      0.996,
-      0.961,
-      0.894,
-      0.641,
-      0.623,
-      0.943,
-      0.963,
-      0.932,
-      0.497,
-      0.396,
-      0.471,
-      0.751,
-      0.839,
-      0.424,
-      0.368,
-      0.389,
-      0.454,
-      0.652,
-      0.745,
-      0.74,
-      0.705,
-      0.97,
-      0.99,
-      0.941,
-      0.754,
-      0.747,
-      0.787,
-      0.558,
-      0.586,
+      0.234,
       0.5,
-      0.471,
+      0.31,
+      0.387,
+      0.307,
+      0.385,
+      0.344,
+      0.416,
+      0.401,
+      0.556,
+      0.707,
+      0.226,
+      0.517,
+      0.691,
+      0.288,
+      0.44,
+      0.682,
+      0.483,
+      0.553,
+      0.57,
+      0.399,
+      0.579,
+      0.648,
+      0.412,
+      0.456,
+      0.426,
+      0.608,
+      0.569,
+      0.511,
+      0.559,
+      0.776,
+      0.678,
+      0.601,
+      0.621,
+      0.655,
+      0.352,
+      0.405,
+      0.366,
+      0.433,
+      0.401,
+      0.416,
+      0.625,
+      0.51,
+      0.413,
+      0.435,
       0.606,
-      0.702,
-      0.718,
-      0.73,
+      0.452,
+      0.478,
+      0.679,
       0.738,
-      0.801,
-      0.636,
-      0.626,
-      0.652,
-      0.646,
-      0.627,
-      0.684,
-      0.684,
-      0.62,
-      0.597,
-      0.616,
-      0.673,
-      0.703,
-      0.826,
-      0.829,
+      0.551,
+      0.483,
+      0.427,
+      0.605,
+      0.506,
+      0.564,
+      0.717,
+      0.797,
       0.692,
-      0.621
+      0.67,
+      0.504
     ],
     "train_box_loss": [
-      0.778,
-      0.599,
-      0.583,
-      0.676,
-      0.716,
-      0.687,
-      0.6,
-      0.581,
-      0.604,
-      0.564,
-      0.618,
-      0.575,
-      0.583,
-      0.563,
-      0.575,
-      0.589,
-      0.537,
-      0.52,
-      0.516,
-      0.504,
-      0.48,
-      0.492,
+      0.755,
+      0.584,
+      0.644,
+      0.677,
+      0.652,
+      0.652,
+      0.62,
+      0.628,
+      0.584,
+      0.578,
+      0.566,
+      0.514,
+      0.541,
+      0.508,
+      0.508,
+      0.458,
+      0.528,
+      0.493,
+      0.488,
+      0.474,
+      0.475,
+      0.475,
+      0.457,
+      0.463,
+      0.461,
+      0.453,
+      0.461,
       0.462,
-      0.482,
-      0.485,
-      0.451,
-      0.437,
-      0.501,
-      0.533,
-      0.47,
-      0.481,
-      0.515,
-      0.45,
-      0.43,
-      0.45,
-      0.449,
-      0.432,
-      0.421,
-      0.428,
       0.44,
-      0.443,
-      0.421,
-      0.375,
-      0.399,
+      0.413,
+      0.439,
+      0.418,
+      0.439,
       0.434,
-      0.404,
-      0.395,
-      0.411,
+      0.444,
+      0.426,
+      0.418,
+      0.406,
+      0.392,
+      0.394,
       0.375,
-      0.396,
-      0.423,
+      0.397,
+      0.414,
+      0.371,
       0.361,
-      0.433,
-      0.358,
-      0.407,
+      0.382,
       0.36,
-      0.375,
-      0.34,
-      0.36,
-      0.357,
-      0.379,
-      0.364,
-      0.335,
-      0.361,
-      0.306,
-      0.416,
-      0.332,
-      0.318,
-      0.311,
-      0.31,
-      0.337
+      0.386,
+      0.384,
+      0.388,
+      0.367,
+      0.403,
+      0.344,
+      0.351,
+      0.349,
+      0.351,
+      0.333,
+      0.321,
+      0.333,
+      0.327,
+      0.335
     ],
-    "minutes": 30.3,
+    "minutes": 74.2,
     "model": "yolo11n",
     "imgsz": 640,
     "epochs_limit": 100,

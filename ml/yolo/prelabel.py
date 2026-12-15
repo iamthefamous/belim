@@ -1,7 +1,7 @@
 """Build a YOLO-format dataset from captured photos, with boxes pre-filled for review in Roboflow.
 
 The posture class comes from the folder the photo was captured into. A COCO-pretrained YOLO
-supplies the boxes: the largest person gets the posture class, and each cell phone gets `phone`.
+supplies the box: the largest person gets the posture class.
 Splits are by whole session, so near-identical frames never end up in both train and test.
 """
 
@@ -11,11 +11,10 @@ from pathlib import Path
 
 from ultralytics import YOLO
 
-from classes import CLASSES, POSTURES
+from classes import POSTURES
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 COCO_PERSON = 0
-COCO_CELL_PHONE = 67
 
 
 def yolo_line(class_id, xywhn):
@@ -23,17 +22,14 @@ def yolo_line(class_id, xywhn):
     return f"{class_id} {x:.6f} {y:.6f} {w:.6f} {h:.6f}"
 
 
-def label_lines(result, posture):
+def person_label(result, posture):
+    """The posture label line for the largest detected person, or None if there is no person."""
     boxes = result.boxes
-    lines = []
     persons = [i for i, c in enumerate(boxes.cls.tolist()) if int(c) == COCO_PERSON]
-    if persons:
-        largest = max(persons, key=lambda i: float(boxes.xywh[i][2] * boxes.xywh[i][3]))
-        lines.append(yolo_line(CLASSES.index(posture), boxes.xywhn[largest]))
-    for i, c in enumerate(boxes.cls.tolist()):
-        if int(c) == COCO_CELL_PHONE:
-            lines.append(yolo_line(CLASSES.index("phone"), boxes.xywhn[i]))
-    return lines, bool(persons)
+    if not persons:
+        return None
+    largest = max(persons, key=lambda i: float(boxes.xywh[i][2] * boxes.xywh[i][3]))
+    return yolo_line(POSTURES.index(posture), boxes.xywhn[largest])
 
 
 def main():
@@ -61,16 +57,16 @@ def main():
         for posture in POSTURES:
             for image in sorted((webcam_dir / session / posture).glob("*.jpg")):
                 result = model(image, conf=args.conf, verbose=False)[0]
-                lines, has_person = label_lines(result, posture)
-                if not has_person:
+                line = person_label(result, posture)
+                if line is None:
                     missing_person.append(image.name)
                 shutil.copy2(image, out_dir / split / "images" / image.name)
-                (out_dir / split / "labels" / f"{image.stem}.txt").write_text("\n".join(lines) + "\n")
+                (out_dir / split / "labels" / f"{image.stem}.txt").write_text(f"{line}\n" if line else "")
                 counts[split] = counts.get(split, 0) + 1
 
     (out_dir / "data.yaml").write_text(
         "train: train/images\nval: valid/images\ntest: test/images\n"
-        f"nc: {len(CLASSES)}\nnames: {CLASSES}\n"
+        f"nc: {len(POSTURES)}\nnames: {POSTURES}\n"
     )
     archive = shutil.make_archive(str(out_dir), "zip", out_dir)
     print(f"Images per split: {counts}")

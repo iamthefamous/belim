@@ -8,7 +8,6 @@ const pptxgen = require("pptxgenjs");
 const ASSETS = path.join(__dirname, "assets");
 const D = JSON.parse(fs.readFileSync(path.join(ASSETS, "data.json"), "utf8"));
 const POSTURES = ["good", "forward_head", "head_down", "side_lean"];
-const CLASSES = [...POSTURES, "phone"];
 const ROBOFLOW_URL = "universe.roboflow.com/asylbek/posture-yolo";
 
 const THEME = {
@@ -85,17 +84,14 @@ function stat(slide, value, label, x, y, w, color) {
   s.addText("COURSE PROJECT · YOLO OBJECT DETECTION", { x: 0.5, y: 0.75, w: 4.6, h: 0.3, fontSize: 11, bold: true,
     charSpacing: 2, color: "8FC1B5", margin: 0, isTextBox: true, objectName: "kicker" });
   s.addText("Catching bad posture with YOLO", { placeholder: "title" });
-  s.addText("Sitting posture and phone use, detected live from a laptop webcam", { x: 0.5, y: 2.95, w: 4.4, h: 0.7,
+  s.addText("Sitting posture, detected live from a laptop webcam", { x: 0.5, y: 2.95, w: 4.4, h: 0.7,
     fontSize: 16, color: C.background2, margin: 0, isTextBox: true, objectName: "subtitle" });
   let x = 0.5;
-  for (const [i, name] of CLASSES.entries()) {
-    if (i === 3) x = 0.5;
-    x += classChip(s, name, x, i < 3 ? 3.95 : 4.33) + 0.1;
-  }
+  for (const name of POSTURES) x += classChip(s, name, x, 3.95) + 0.1;
   framedImage(s, D.hero_image, 5.4, 0.95, 4.1, 3.075, "test prediction");
   s.addText("Trained model on an unseen test photo", { x: 5.4, y: 4.15, w: 4.1, h: 0.3, fontSize: 11, color: "8FC1B5",
     margin: 0, isTextBox: true, objectName: "hero caption" });
-  s.addNotes("I built a YOLO model that watches a laptop webcam and detects four sitting postures plus a phone. " +
+  s.addNotes("I built a YOLO model that watches a laptop webcam and detects four sitting postures. " +
     "This is the trained model on a test photo it never saw. It is also the YOLO part of our final project, Belim, a posture-reminder app.");
 }
 
@@ -106,7 +102,7 @@ function stat(slide, value, label, x, y, w, color) {
   const points = [
     ["The problem", "Forward head, slouching and looking down at a phone (“text neck”) strain the neck over hours."],
     ["The idea", "The webcam that is already there can watch posture and warn early. No wearables."],
-    ["The task", "One YOLO model finds the person, labels the posture and spots a phone, live on a laptop CPU."],
+    ["The task", "One YOLO model finds the person and labels the posture, live on a laptop CPU."],
   ];
   points.forEach(([head, body], i) => {
     const y = 1.35 + i * 1.12;
@@ -121,39 +117,42 @@ function stat(slide, value, label, x, y, w, color) {
     classChip(s, p, x + 0.08, y + 0.08);
   });
   s.addNotes("Long sitting sessions slowly pull us into bad postures. Instead of a wearable, the webcam can watch. " +
-    "These are my four posture classes from the same camera setup: good, forward head, head down and side lean. Phones are a fifth class.");
+    "These are my four posture classes from the same camera setup: good, forward head, head down and side lean.");
 }
 
 // 3. Dataset
 {
   const s = pres.addSlide({ masterName: "CONTENT" });
-  s.addText("160 photos from 5 camera setups", { placeholder: "title" });
+  const sc = D.split_counts;
+  s.addText(`${sc.train + sc.valid + sc.test} photos from 6 camera setups`, { placeholder: "title" });
   const sessions = [
-    ["s1", "Straight front", "about 60 cm, room light", "train"],
-    ["s2", "From the left", "turned 30–45°, hoodie", "train"],
-    ["s3", "From the right", "closer, hood up", "train"],
+    ["s1", "Front", "about 60 cm, room light", "train"],
+    ["s2", "From left", "turned 30–45°, hoodie", "train"],
+    ["s3", "From right", "closer, hood up", "train"],
     ["s4", "From above", "laptop raised, new light", "valid"],
-    ["s5", "Front, farther", "about 90 cm, new wall", "test"],
+    ["s5", "Front, far", "about 90 cm, new wall", "test"],
+    ["s6", "Mixed", "holds of 10; light, angle, clothes vary", "train"],
   ];
   const splitColor = { train: C.accent1, valid: C.accent4, test: C.accent2 };
   sessions.forEach(([id, name, detail, split], i) => {
-    const x = 0.5 + i * 1.84, w = 1.64;
+    const w = 1.37, x = 0.5 + i * (w + 0.156);
     framedImage(s, D.sessions[id], x, 1.35, w, w * 0.75, `session ${id}`);
     chip(s, split, x + 0.07, 1.42, splitColor[split]);
-    s.addText(`${id} · ${name}`, { x, y: 2.67, w, h: 0.28, fontSize: 13, bold: true, color: C.text1, margin: 0,
+    s.addText(`${id} · ${name}`, { x, y: 2.5, w, h: 0.28, fontSize: 13, bold: true, color: C.text1, margin: 0,
       isTextBox: true, objectName: `session name ${id}` });
-    s.addText(detail, { x, y: 2.93, w, h: 0.28, fontSize: 11, color: C.accent6, margin: 0, isTextBox: true,
+    s.addText(detail, { x, y: 2.78, w, h: 0.5, fontSize: 11, color: C.accent6, margin: 0, valign: "top", isTextBox: true,
       objectName: `session detail ${id}` });
   });
-  const sc = D.split_counts;
   stat(s, `${sc.train} · ${sc.valid} · ${sc.test}`, "train · valid · test", 0.5, 3.45, 2.9, C.accent1);
-  stat(s, "8", "per posture, per setup", 3.55, 3.45, 2.9, C.accent3);
-  stat(s, "24", "phone boxes", 6.6, 3.45, 2.9, C.accent5);
+  stat(s, "8", "per posture in s1–s5", 3.55, 3.45, 2.9, C.accent3);
+  stat(s, String(D.session_counts.s6), "in s6, no head down", 6.6, 3.45, 2.9, C.accent4);
   s.addText("Split by whole setup, so near-identical frames never sit in both train and test.", { x: 0.5, y: 4.72,
     w: 9, h: 0.3, fontSize: 12, italic: true, color: C.accent6, margin: 0, isTextBox: true, objectName: "split note" });
   s.addNotes("All photos are of me, taken with a small capture script: press 1 to 4 for a posture and it saves one photo a second. " +
     "Each session changes the camera perspective. Sessions 1 to 3 train the model, session 4 validates, and session 5, " +
-    "farther away with a new background, is the test set. Splitting by session keeps near-duplicate frames out of the test set.");
+    `farther away with a new background, is the test set. Session 6 adds ${D.session_counts.s6} training photos, taken in holds of ten ` +
+    "with the light, angle and clothes changed between holds; it has no head down. Splitting by session keeps near-duplicate " +
+    "frames out of the test set.");
 }
 
 // 4. Annotation
@@ -162,9 +161,9 @@ function stat(slide, value, label, x, y, w, color) {
   s.addText("Boxes in Roboflow: pre-filled, then checked", { placeholder: "title" });
   const steps = [
     ["Capture", "Posture key 1–4 sets each photo’s class folder."],
-    ["Pre-fill", "Pretrained YOLO11n draws the person box; YOLO11x finds phones."],
-    ["Check", "Every photo reviewed: 3 phone boxes drawn by hand, 1 false box removed."],
-    ["Roboflow", "Uploaded with session splits; exported as YOLOv11, no extra augmentation."],
+    ["Pre-fill", "Pretrained YOLO11n draws the person box."],
+    ["Check", "Every photo reviewed; photos that miss their posture removed."],
+    ["Roboflow", "Uploaded with session splits; version 2 exported as YOLOv11, no extra augmentation."],
   ];
   steps.forEach(([head, body], i) => {
     const y = 1.35 + i * 0.92;
@@ -180,9 +179,10 @@ function stat(slide, value, label, x, y, w, color) {
   framedImage(s, D.annotation_example, 5.25, 1.35, 4.25, 3.19, "annotated photo");
   s.addText(`Dataset: ${ROBOFLOW_URL}`, { x: 5.25, y: 4.68, w: 4.25, h: 0.3, fontSize: 11, color: C.accent1, margin: 0,
     hyperlink: { url: `https://${ROBOFLOW_URL}` }, isTextBox: true, objectName: "roboflow link" });
-  s.addNotes("Drawing 160 boxes by hand is slow, so the boxes were pre-filled. The posture class comes from the capture folder; " +
-    "a pretrained YOLO draws the person box, and the large YOLO11x finds phones. Every photo was then checked: three phone boxes " +
-    "had to be drawn by hand and one false phone box was removed. The dataset lives in Roboflow with its train, valid and test split.");
+  s.addNotes(`Drawing ${D.split_counts.train + D.split_counts.valid + D.split_counts.test} boxes by hand is slow, so the boxes ` +
+    "were pre-filled. The posture class comes from the capture folder, and a pretrained YOLO draws the person box. Every photo " +
+    "was then checked, and photos that did not show their posture were removed. The dataset lives in Roboflow with its train, " +
+    "valid and test split. Version 1 also had a phone class; version 2 drops it to focus on the four postures.");
 }
 
 // 5. Training
@@ -226,8 +226,8 @@ function stat(slide, value, label, x, y, w, color) {
   stat(s, pct(r.map50), "test mAP50", 0.5, 1.35, 2.1, C.accent1);
   stat(s, pct(r.map50_95), "test mAP50-95", 2.8, 1.35, 2.1, C.accent4);
   stat(s, `${r.posture_correct}/${r.posture_total}`, "photos, right posture", 5.1, 1.35, 2.1, C.accent3);
-  stat(s, `${r.phone_found}/${r.phone_total}`, "phones found", 7.4, 1.35, 2.1, C.accent5);
-  const present = CLASSES.filter((c) => r.per_class[c]);
+  stat(s, `${Math.round(r.inference_ms)} ms`, "per photo on the CPU", 7.4, 1.35, 2.1, C.accent5);
+  const present = POSTURES.filter((c) => r.per_class[c]);
   s.addChart(pres.charts.BAR, [{ name: "mAP50", labels: present, values: present.map((c) => r.per_class[c].map50) }], {
     x: 0.5, y: 2.7, w: 9, h: 2.35, barDir: "col", showTitle: true, title: "mAP50 per class (test setup)",
     titleFontSize: 13, titleColor: C.text2, titleFontFace: "+mn-lt", chartColors: present.map((c) => D.class_colors[c]),
@@ -238,8 +238,8 @@ function stat(slide, value, label, x, y, w, color) {
     objectName: "per class map50",
   });
   s.addNotes(`On session 5, a setup the model never trained on, mAP50 is ${pct(r.map50)} and mAP50-95 is ${pct(r.map50_95)}. ` +
-    `Counting the top posture per photo, ${r.posture_correct} of ${r.posture_total} photos are right, ` +
-    `and ${r.phone_found} of ${r.phone_total} phones are found. Inference takes about ${Math.round(r.inference_ms)} ms per image on the CPU.`);
+    `Counting the top posture per photo, ${r.posture_correct} of ${r.posture_total} photos are right. ` +
+    `Inference takes about ${Math.round(r.inference_ms)} ms per image on the CPU.`);
 }
 
 // 7. Errors
@@ -286,8 +286,8 @@ function stat(slide, value, label, x, y, w, color) {
     ], { x: 8.3, y, w: 1.2, h: 1.65, valign: "middle", margin: 0, isTextBox: true, objectName: `failure caption ${i}` });
   });
   s.addNotes("This table counts the top posture the model gives each test photo. On the far setup with a new background, " +
-    "the model falls back to good for forward head and side lean, and often finds no posture at all for head down. " +
-    "It learned my three close training setups too well: a clear sign that the data needs more distances and backgrounds.");
+    "forward head is now always right and good mostly right, but forward head has become the fallback: every head-down photo " +
+    "is read as forward head. Head down has the fewest training photos, because session 6 added none.");
 }
 
 // 8. Demo and next steps
@@ -297,7 +297,6 @@ function stat(slide, value, label, x, y, w, color) {
   const demo = [
     ["ByteTrack tracking", "keeps one ID per person across frames"],
     ["Bad-posture timer", "how long the current bad posture has lasted"],
-    ["Text-neck warning", "phone + head_down in the same frame"],
   ];
   demo.forEach(([head, body], i) => {
     s.addText([
@@ -313,14 +312,17 @@ function stat(slide, value, label, x, y, w, color) {
   s.addText("Limits and next steps", { x: 5.8, y: 1.1, w: 3.4, h: 0.4, fontFace: THEME.headFontFace, fontSize: 18,
     bold: true, color: C.background1, margin: 0, isTextBox: true, objectName: "next title" });
   s.addText([
-    { text: "Trained on close setups: at 90 cm with a new background it mostly says good.", options: { bullet: true, breakLine: true } },
-    { text: "Far-away phones are tiny: more distant and phone photos would help most.", options: { bullet: true, breakLine: true } },
+    { text: `Session 6 lifted right postures on the far test setup from 9 to ${D.test.posture_correct} of ${D.test.posture_total}.`,
+      options: { bullet: true, breakLine: true } },
+    { text: "Head down has the fewest photos and is read as forward head: more head-down photos would help most.",
+      options: { bullet: true, breakLine: true } },
     { text: "Final project: Belim compares this YOLO model with BlazePose landmarks + rules on the same test set.",
       options: { bullet: true } },
   ], { x: 5.8, y: 1.6, w: 3.45, h: 3.0, fontSize: 14, color: C.background2, paraSpaceAfter: 8, valign: "top",
     margin: 0, isTextBox: true, objectName: "next list" });
-  s.addNotes("Now the live demo on the webcam: tracking keeps an ID per person, a timer shows how long a bad posture has lasted, " +
-    "and a phone together with head down raises a text-neck warning. The main limit is the data: one person and 160 photos. " +
+  s.addNotes("Now the live demo on the webcam: tracking keeps an ID per person, and a timer shows how long a bad posture has lasted. " +
+    `The main limit is the data: one person, ${D.split_counts.train + D.split_counts.valid + D.split_counts.test} photos, ` +
+    "and head down only in the first five sessions. " +
     "In the final project, Belim, I compare this model with a pose-landmark approach on the same test set.");
 }
 

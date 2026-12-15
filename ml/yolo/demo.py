@@ -1,7 +1,6 @@
 """Live posture detection with ByteTrack tracking on a webcam or a video file.
 
-Each tracked person shows how long their current bad posture has lasted. A phone together with
-head_down raises a text-neck warning. Press q to quit.
+Each tracked person shows how long their current bad posture has lasted. Press q to quit.
 """
 
 import argparse
@@ -33,7 +32,7 @@ def main():
 
         seen = set()
         for label, track_id, xyxy in zip(labels, ids, result.boxes.xyxy.tolist()):
-            if track_id is None or label == "phone":
+            if track_id is None:
                 continue
             seen.add(track_id)
             if label not in BAD_POSTURES:
@@ -46,9 +45,6 @@ def main():
         for track_id in bad_since.keys() - seen:
             del bad_since[track_id]
 
-        if "phone" in labels and "head_down" in labels:
-            cv2.putText(frame, "Text neck: phone + head down", (10, 35),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 3)
         cv2.imshow("posture demo", frame)
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break

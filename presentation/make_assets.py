@@ -12,12 +12,12 @@ import yaml
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "ml" / "data" / "roboflow-posture-yolo"
+DATA = ROOT / "ml" / "data" / "roboflow-posture-yolo-v2"
 RUN = ROOT / "ml" / "yolo" / "runs" / "posture"
 OUT = Path(__file__).resolve().parent / "assets"
 POSTURES = ["good", "forward_head", "head_down", "side_lean"]
 CLASS_COLORS = {  # hex, shared with build_deck.js
-    "good": "0F7C78", "forward_head": "E4572E", "head_down": "D99A2B", "side_lean": "3A7CA5", "phone": "8E4585",
+    "good": "0F7C78", "forward_head": "E4572E", "head_down": "D99A2B", "side_lean": "3A7CA5",
 }
 PREDICT_CONF = 0.25
 
@@ -90,7 +90,7 @@ def main():
         cv2.imwrite(str(OUT / f"class_{p}.jpg"), cv2.resize(cv2.imread(str(find_image("train", f"s1_{p}_"))), (480, 360)))
         class_examples[p] = f"class_{p}.jpg"
     sessions = {}
-    for s, split in [("s1", "train"), ("s2", "train"), ("s3", "train"), ("s4", "valid"), ("s5", "test")]:
+    for s, split in [("s1", "train"), ("s2", "train"), ("s3", "train"), ("s4", "valid"), ("s5", "test"), ("s6", "train")]:
         image = find_image(split, f"{s}_good_")
         cv2.imwrite(str(OUT / f"session_{s}.jpg"), cv2.resize(cv2.imread(str(image)), (400, 300)))
         sessions[s] = f"session_{s}.jpg"
@@ -103,9 +103,7 @@ def main():
         truth = top_posture(read_labels(image, names))
         pred_boxes = predictions(model, image)
         pred = top_posture(pred_boxes)
-        per_image.append({"image": image.name, "truth": truth, "pred": pred,
-                          "phone_true": any(b[0] == "phone" for b in read_labels(image, names)),
-                          "phone_pred": any(b[0] == "phone" for b in pred_boxes)})
+        per_image.append({"image": image.name, "truth": truth, "pred": pred})
         if pred != truth:
             failures.append((image, truth, pred, pred_boxes))
     correct = [i for i, p in zip(test_images, per_image) if p["truth"] == p["pred"]]
@@ -137,13 +135,12 @@ def main():
         "hero_image": hero_image,
         "failure_examples": failure_examples,
         "split_counts": {s: len(list((DATA / s / "images").glob("*.jpg"))) for s in ["train", "valid", "test"]},
+        "session_counts": {s: len(list(DATA.glob(f"*/images/{s}_*.jpg"))) for s in sessions},
         "test": {
             "map50": round(float(metrics.box.map50), 3), "map50_95": round(float(metrics.box.map), 3),
             "precision": round(float(metrics.box.mp), 3), "recall": round(float(metrics.box.mr), 3),
             "per_class": per_class,
             "posture_correct": sum(p["truth"] == p["pred"] for p in per_image), "posture_total": len(per_image),
-            "phone_found": sum(p["phone_true"] and p["phone_pred"] for p in per_image),
-            "phone_total": sum(p["phone_true"] for p in per_image),
             "inference_ms": round(metrics.speed["inference"], 1),
             "per_image": per_image,
         },
@@ -154,7 +151,7 @@ def main():
     }
     (OUT / "data.json").write_text(json.dumps(data, indent=2))
     print(json.dumps({k: data["test"][k] for k in ["map50", "map50_95", "precision", "recall", "posture_correct",
-                                                    "posture_total", "phone_found", "phone_total"]}))
+                                                    "posture_total"]}))
 
 
 if __name__ == "__main__":

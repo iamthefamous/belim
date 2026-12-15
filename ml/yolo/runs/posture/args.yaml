@@ -1,7 +1,7 @@
 task: detect
 mode: train
 model: yolo11n.pt
-data: ../data/roboflow-posture-yolo/data.yaml
+data: ../data/roboflow-posture-yolo-v2/data.yaml
 epochs: 100
 time: null
 patience: 30

@@ -2,4 +2,3 @@
 `forward_head` because a single front-camera photo cannot tell them apart without a baseline."""
 
 POSTURES = ["good", "forward_head", "head_down", "side_lean"]
-CLASSES = POSTURES + ["phone"]
