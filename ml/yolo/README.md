@@ -1,8 +1,9 @@
 # YOLO posture detection
 
-Course project (YOLO object detection on a real problem) and the YOLO comparison model for the
-Belim final report. Classes: `good`, `forward_head`, `head_down` and `side_lean`, matching
-`belim-core`'s `Label`, with `leaning_in` folded into `forward_head`.
+Part of the final project, together with the Belim app: YOLO object detection on a real problem,
+and the model Belim's posture classifier is compared with. Classes: `good`, `forward_head`,
+`head_down` and `side_lean`, matching `belim-core`'s `Label`, with `leaning_in` folded into
+`forward_head`.
 
 This folder uses Ultralytics YOLO, which is AGPL-3.0, so the code here is AGPL-3.0. The Belim app
 does not load YOLO and stays MIT or Apache-2.0.

@@ -43,7 +43,7 @@ pres.defineSlideMaster({
   objects: [
     { placeholder: { options: { name: "title", type: "title", x: 0.5, y: 0.3, w: 9, h: 0.8, fontFace: THEME.headFontFace,
       fontSize: 30, bold: true, color: C.text2, valign: "middle", margin: 0 }, text: "" } },
-    { text: { text: "YOLO posture detection · course project", options: { x: 0.5, y: 5.22, w: 5, h: 0.28, fontSize: 10,
+    { text: { text: "YOLO posture detection · final project", options: { x: 0.5, y: 5.22, w: 5, h: 0.28, fontSize: 10,
       color: C.accent6, margin: 0 } } },
   ],
   slideNumber: { x: 9.0, y: 5.22, w: 0.5, h: 0.28, fontSize: 10, color: C.accent6, align: "right" },
@@ -81,7 +81,7 @@ function stat(slide, value, label, x, y, w, color) {
 // 1. Title
 {
   const s = pres.addSlide({ masterName: "DARK" });
-  s.addText("COURSE PROJECT · YOLO OBJECT DETECTION", { x: 0.5, y: 0.75, w: 4.6, h: 0.3, fontSize: 11, bold: true,
+  s.addText("FINAL PROJECT · YOLO OBJECT DETECTION", { x: 0.5, y: 0.75, w: 4.6, h: 0.3, fontSize: 11, bold: true,
     charSpacing: 2, color: "8FC1B5", margin: 0, isTextBox: true, objectName: "kicker" });
   s.addText("Catching bad posture with YOLO", { placeholder: "title" });
   s.addText("Sitting posture, detected live from a laptop webcam", { x: 0.5, y: 2.95, w: 4.4, h: 0.7,
@@ -92,7 +92,7 @@ function stat(slide, value, label, x, y, w, color) {
   s.addText("Trained model on an unseen test photo", { x: 5.4, y: 4.15, w: 4.1, h: 0.3, fontSize: 11, color: "8FC1B5",
     margin: 0, isTextBox: true, objectName: "hero caption" });
   s.addNotes("I built a YOLO model that watches a laptop webcam and detects four sitting postures. " +
-    "This is the trained model on a test photo it never saw. It is also the YOLO part of our final project, Belim, a posture-reminder app.");
+    "This is the trained model on a test photo it never saw. Together with Belim, our posture-reminder app, it makes up our final project.");
 }
 
 // 2. Problem
@@ -316,14 +316,14 @@ function stat(slide, value, label, x, y, w, color) {
       options: { bullet: true, breakLine: true } },
     { text: "Head down has the fewest photos and is read as forward head: more head-down photos would help most.",
       options: { bullet: true, breakLine: true } },
-    { text: "Final project: Belim compares this YOLO model with BlazePose landmarks + rules on the same test set.",
+    { text: "Belim, the other half of the final project, compares this model with BlazePose landmarks + rules on the same test set.",
       options: { bullet: true } },
   ], { x: 5.8, y: 1.6, w: 3.45, h: 3.0, fontSize: 14, color: C.background2, paraSpaceAfter: 8, valign: "top",
     margin: 0, isTextBox: true, objectName: "next list" });
   s.addNotes("Now the live demo on the webcam: tracking keeps an ID per person, and a timer shows how long a bad posture has lasted. " +
     `The main limit is the data: one person, ${D.split_counts.train + D.split_counts.valid + D.split_counts.test} photos, ` +
     "and head down only in the first five sessions. " +
-    "In the final project, Belim, I compare this model with a pose-landmark approach on the same test set.");
+    "In Belim, the other half of our final project, I compare this model with a pose-landmark approach on the same test set.");
 }
 
 (async () => {
