@@ -4,12 +4,9 @@
 /ml/.venv
 /ml/data/
 *.zip
-# Local working notes and assistant files, not part of the project sources.
+# Local working notes, not part of the project sources.
 /PROMPT.md
 /PROGRESS.md
-/CLAUDE.md
-/CLAUDE.local.md
-.claude/
 /ml/yolo/runs/*
 !/ml/yolo/runs/posture/
 /ml/yolo/runs/posture/weights/last.pt
