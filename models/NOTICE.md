@@ -18,3 +18,14 @@ landmark = Add, Clip, Conv, MaxPool, Pad, Reshape, Sigmoid, Transpose.
 
 Checked against the original TFLite models with ONNX Runtime on random input: detector max
 abs diff 3.5e-4, landmarks max abs diff 4.6e-3 (crop pixels), pose score diff 2e-15.
+
+## Optional: posture YOLO
+
+`posture_yolo.onnx` is not in this repository. It is our posture detector from `ml/yolo`
+(YOLO11n fine-tuned with Ultralytics), made with `python export.py` there. Models trained with
+Ultralytics are AGPL-3.0, so the file is git-ignored and never shipped with the MIT or Apache-2.0
+code. Belim runs without it; when the file is present, its score is combined with the rules'.
+
+| File | Input | Output |
+| --- | --- | --- |
+| posture_yolo.onnx (10.1 MB) | `images` [1, 3, 480, 640] NCHW float32, RGB in [0, 1], letterboxed with grey 114 | `output0` [1, 8, 6300]: per candidate box cx, cy, w, h, then sigmoid scores for forward_head, good, head_down, side_lean |

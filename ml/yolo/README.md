@@ -1,12 +1,12 @@
 # YOLO posture detection
 
 Part of the final project, together with the Belim app: YOLO object detection on a real problem,
-and the model Belim's posture classifier is compared with. Classes: `good`, `forward_head`,
-`head_down` and `side_lean`, matching `belim-core`'s `Label`, with `leaning_in` folded into
-`forward_head`.
+and Belim's second opinion on posture. Classes: `good`, `forward_head`, `head_down` and
+`side_lean`, matching `belim-core`'s `Label`, with `leaning_in` folded into `forward_head`.
 
-This folder uses Ultralytics YOLO, which is AGPL-3.0, so the code here is AGPL-3.0. The Belim app
-does not load YOLO and stays MIT or Apache-2.0.
+This folder uses Ultralytics YOLO, which is AGPL-3.0, so the code here and the models it trains are
+AGPL-3.0. Belim's code stays MIT or Apache-2.0: it runs the exported model only if
+`models/posture_yolo.onnx` is there, and that file is git-ignored.
 
 ## Reproduce
 
@@ -23,5 +23,7 @@ Run from `ml/yolo/` with the `ml/.venv` environment (Python 3.12, see `requireme
 4. `python train.py <export>/data.yaml`: trains on CPU, then evaluates `best.pt` on the test split.
    Settings, including augmentation, are in `runs/posture/args.yaml`.
 5. `python demo.py --source 0`: webcam demo with ByteTrack and bad-posture timers.
-6. Slides: from `presentation/`, run `../ml/.venv/bin/python make_assets.py` (numbers and images from
+6. `python export.py`: exports `best.pt` to `models/posture_yolo.onnx` (640x480 input) for Belim,
+   which then combines its score with the rules' (see `ml/README.md`, Posture score).
+7. Slides: from `presentation/`, run `../ml/.venv/bin/python make_assets.py` (numbers and images from
    `best.pt`), then `npm install` and `NODE_PATH=node_modules node build_deck.js <pptx skill>/scripts/apply_theme.js`.

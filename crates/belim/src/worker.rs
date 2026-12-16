@@ -4,13 +4,14 @@ use crate::camera::{self, CameraEntry, Capture};
 use crate::config::Config;
 use anyhow::Result;
 use belim_core::calibration::{Baseline, Calibrator, DriftMonitor};
-use belim_core::classifier::{Label, RuleClassifier, Sensitivity};
+use belim_core::classifier::{Label, Opinion, RuleClassifier, Sensitivity, combine};
 use belim_core::clock::{Clock, SystemClock};
 use belim_core::features::{self, FrameMode};
 use belim_core::pipeline::{Pipeline, PipelineConfig};
 use belim_core::session::{SessionEvent, SittingTimer};
 use belim_core::temporal::{PostureMonitor, PostureState};
 use belim_core::types::{Pose, RgbFrame};
+use belim_core::yolo::{PostureYolo, YOLO_FILE};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -35,6 +36,10 @@ const MAX_BASELINE_HEAD_ROLL_DEG: f32 = 12.0;
 const MAX_WATCHED_GAP_S: f64 = 2.0;
 /// A frame counts as due this much early, so camera timing jitter does not skip a frame.
 const FRAME_SLACK_S: f64 = 0.01;
+/// How often the posture YOLO judges a frame, seconds; frames in between reuse its last
+/// opinion. One run takes about 140 ms of one core, several times the landmark model, and
+/// posture alerts wait far longer than this anyway.
+const YOLO_INTERVAL_S: f64 = 2.0;
 
 const BREAK_IDEAS: [&str; 4] = [
     "Stand up and walk around for a few minutes.",
@@ -138,12 +143,22 @@ pub enum WorkerEvent {
     Frame,
 }
 
-/// The latest frame and pose, shared with the window while it is open. A frame of width 0
-/// means there is nothing to show. Frames only ever live here and in the worker.
+/// The posture score of one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Score {
+    /// 0 to 1; below 0.5 the frame counts as bad posture.
+    pub value: f32,
+    pub from_rules: bool,
+    pub from_yolo: bool,
+}
+
+/// The latest frame, pose and score, shared with the window while it is open. A frame of
+/// width 0 means there is nothing to show. Frames only ever live here and in the worker.
 #[derive(Default)]
 pub struct Preview {
     pub frame: RgbFrame,
     pub pose: Option<Pose>,
+    pub score: Option<Score>,
     /// Incremented on every change.
     pub seq: u64,
 }
@@ -243,6 +258,11 @@ struct Worker<E> {
     camera: Option<Capture>,
     /// Loaded with the camera and dropped on pause, to free the models' memory.
     pipeline: Option<Pipeline>,
+    /// Loaded like `pipeline`, when its model file is present and it has a weight.
+    yolo: Option<PostureYolo>,
+    /// When YOLO next judges a frame, and its last opinion.
+    yolo_due_at: f64,
+    yolo_last: Option<Opinion>,
     frame: RgbFrame,
     /// Why the camera is not running: headline and detail for the status.
     problem: Option<(String, String)>,
@@ -293,6 +313,9 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             clock: SystemClock::default(),
             camera: None,
             pipeline: None,
+            yolo: None,
+            yolo_due_at: 0.0,
+            yolo_last: None,
             frame: RgbFrame::default(),
             problem: None,
             retry_at: 0.0,
@@ -356,6 +379,7 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                 self.paused_until = Some(now + d.as_secs_f64());
                 self.stop_camera();
                 self.pipeline = None;
+                self.yolo = None;
                 self.problem = None;
             }
             Command::Resume => {
@@ -411,16 +435,17 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
         BREAK_IDEAS[self.break_idea]
     }
 
-    /// Publish a frame and its pose for the window, or clear the preview with `None`.
-    fn set_preview(&self, content: Option<(&RgbFrame, Option<&Pose>)>) {
+    /// Publish a frame, its pose and its score for the window, or clear the preview with `None`.
+    fn set_preview(&self, content: Option<(&RgbFrame, Option<&Pose>, Option<Score>)>) {
         {
             let mut p = self.preview.lock().unwrap_or_else(PoisonError::into_inner);
             let seq = p.seq + 1;
             match content {
-                Some((frame, pose)) => {
+                Some((frame, pose, score)) => {
                     p.frame.resize(frame.width, frame.height);
                     p.frame.data.copy_from_slice(&frame.data);
                     p.pose = pose.cloned();
+                    p.score = score;
                 }
                 // Drop the buffer too: no frame outlives the preview.
                 None => *p = Preview::default(),
@@ -439,6 +464,8 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
         if let Some(p) = &mut self.pipeline {
             p.reset_tracking();
         }
+        self.yolo_due_at = 0.0;
+        self.yolo_last = None;
         if self.preview_on {
             self.set_preview(None);
         }
@@ -466,6 +493,9 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                 }
             }
         }
+        if self.yolo.is_none() {
+            self.yolo = self.load_yolo();
+        }
         let c = &self.cfg.camera;
         match Capture::open(c.index, c.width, c.height) {
             Ok(camera) => {
@@ -481,6 +511,46 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                 );
             }
         }
+    }
+
+    /// The posture YOLO, if its model file is in the models folder and it has a weight.
+    fn load_yolo(&self) -> Option<PostureYolo> {
+        if self.cfg.posture.yolo_weight <= 0.0 {
+            return None;
+        }
+        let path = self.models_dir.join(YOLO_FILE);
+        if !path.exists() {
+            log::info!("no {YOLO_FILE}; judging posture by the rules alone");
+            return None;
+        }
+        let start = Instant::now();
+        match PostureYolo::load(&path) {
+            Ok(y) => {
+                log::info!("posture YOLO loaded in {} ms", start.elapsed().as_millis());
+                Some(y)
+            }
+            Err(e) => {
+                log::warn!("{e}; judging posture by the rules alone");
+                None
+            }
+        }
+    }
+
+    /// YOLO's opinion of the current frame, refreshed every [`YOLO_INTERVAL_S`].
+    fn yolo_opinion(&mut self, now: f64) -> Option<Opinion> {
+        let yolo = self.yolo.as_mut()?;
+        if now >= self.yolo_due_at {
+            self.yolo_due_at = now + YOLO_INTERVAL_S;
+            match yolo.judge(&self.frame) {
+                Ok(o) => self.yolo_last = o,
+                Err(e) => {
+                    log::warn!("posture YOLO: {e}; judging posture by the rules alone");
+                    self.yolo = None;
+                    self.yolo_last = None;
+                }
+            }
+        }
+        self.yolo_last
     }
 
     /// One step: open the camera if it is time, then read and maybe process one frame.
@@ -535,9 +605,6 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             .as_ref()
             .map(|p| features::compute(p, self.frame.width as f32));
         self.mode = features.map_or(FrameMode::Uncertain, |f| f.mode);
-        if self.preview_on {
-            self.set_preview(Some((&self.frame, pose.as_ref())));
-        }
 
         if let Some(c) = &mut self.calibration
             && now >= c.collect_from
@@ -549,11 +616,28 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             self.finish_calibration();
         }
 
-        let label = match (&features, &self.baseline) {
-            (None, _) => Label::Away,
-            (Some(f), Some(b)) => self.classifier.classify(f, &b.baseline),
-            (Some(_), None) => Label::Uncertain,
+        let (label, score) = match (&features, &self.baseline) {
+            (None, _) => (Label::Away, None),
+            (Some(_), None) => (Label::Uncertain, None),
+            (Some(f), Some(b)) => {
+                let rules = self.classifier.opinion(f, &b.baseline);
+                let yolo = self.yolo_opinion(now);
+                match combine(rules, yolo, self.cfg.posture.yolo_weight) {
+                    Some((label, value)) => (
+                        label,
+                        Some(Score {
+                            value,
+                            from_rules: rules.is_some(),
+                            from_yolo: yolo.is_some(),
+                        }),
+                    ),
+                    None => (Label::Uncertain, None),
+                }
+            }
         };
+        if self.preview_on {
+            self.set_preview(Some((&self.frame, pose.as_ref(), score)));
+        }
         if let Some(alert) = self.monitor.update(now, label) {
             self.alerts += 1;
             self.notify_as(Alert::Posture, "Posture check", alert.message());

@@ -18,6 +18,7 @@ pub mod session;
 pub mod smoothing;
 pub mod temporal;
 pub mod types;
+pub mod yolo;
 
 /// Display name of the app. Change it here to rename the app everywhere.
 pub const APP_NAME: &str = "Belim";

@@ -18,3 +18,4 @@
 /presentation/node_modules/
 /presentation/assets/_val/
 __pycache__/
+/models/posture_yolo.onnx

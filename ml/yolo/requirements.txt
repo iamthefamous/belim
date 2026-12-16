@@ -1,3 +1,4 @@
 # Install CPU PyTorch first: uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 ultralytics
 opencv-python
+onnx

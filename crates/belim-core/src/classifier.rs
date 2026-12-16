@@ -115,6 +115,46 @@ impl Default for Thresholds {
 /// as much as the shoulder-normalised one.
 const EAR_PITCH_SCALE: f32 = 2.5;
 
+/// The bad postures in rule priority order.
+const BAD: [Label; 4] = [
+    Label::ForwardHead,
+    Label::LeaningIn,
+    Label::HeadDown,
+    Label::SideLean,
+];
+
+/// What one model makes of a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Opinion {
+    /// 1 for clearly good posture, 0 for clearly bad; below 0.5 counts as bad.
+    pub good: f32,
+    /// The bad posture this model would name.
+    pub worst: Label,
+}
+
+/// One frame judged by the rules and YOLO together: the posture score is
+/// `(1 - yolo_weight) * rules + yolo_weight * yolo`, and below 0.5 the frame is bad. The rules
+/// name the bad posture when they see one, since they know the user's own baseline and tell
+/// leaning in from head forward; otherwise YOLO names it. A model with no opinion (`None`)
+/// leaves the decision to the other. Returns the label and the score, or `None` if neither
+/// model could judge the frame.
+pub fn combine(
+    rules: Option<Opinion>,
+    yolo: Option<Opinion>,
+    yolo_weight: f32,
+) -> Option<(Label, f32)> {
+    let (good, worst) = match (rules, yolo) {
+        (Some(r), Some(y)) => (
+            (1.0 - yolo_weight) * r.good + yolo_weight * y.good,
+            if r.good < 0.5 { r.worst } else { y.worst },
+        ),
+        (Some(o), None) | (None, Some(o)) => (o.good, o.worst),
+        (None, None) => return None,
+    };
+    let label = if good >= 0.5 { Label::Good } else { worst };
+    Some((label, good))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RuleClassifier {
     pub thresholds: Thresholds,
@@ -129,42 +169,56 @@ impl RuleClassifier {
         }
     }
 
-    /// Label one frame. Priority when several rules match: ForwardHead, LeaningIn, HeadDown,
-    /// SideLean.
-    pub fn classify(&self, f: &Features, base: &Baseline) -> Label {
+    /// How far the frame has moved from the baseline towards each posture in [`BAD`], as a
+    /// multiple of that posture's threshold: above 1 its rule fires. `None` when the features
+    /// are not reliable.
+    fn ratios(&self, f: &Features, base: &Baseline) -> Option<[f32; 4]> {
         let k = self.sensitivity.factor();
         let t = &self.thresholds;
         let b = &base.median;
         match f.mode {
-            FrameMode::Uncertain => Label::Uncertain,
-            FrameMode::Full => {
-                if f.neck_ratio < b.neck_ratio * (1.0 - t.forward_head_drop * k) {
-                    Label::ForwardHead
-                } else if f.face_scale > b.face_scale * (1.0 + t.leaning_in_rise * k) {
-                    Label::LeaningIn
-                } else if f.head_pitch - b.head_pitch > t.head_down_delta * k {
-                    Label::HeadDown
-                } else if (f.lateral_offset - b.lateral_offset).abs() > t.side_lean_offset * k
-                    || (f.shoulder_tilt_deg - b.shoulder_tilt_deg).abs() > t.shoulder_tilt_deg * k
-                {
-                    Label::SideLean
-                } else {
-                    Label::Good
-                }
-            }
+            FrameMode::Uncertain => None,
+            FrameMode::Full => Some([
+                (b.neck_ratio - f.neck_ratio) / (b.neck_ratio * t.forward_head_drop * k),
+                (f.face_scale - b.face_scale) / (b.face_scale * t.leaning_in_rise * k),
+                (f.head_pitch - b.head_pitch) / (t.head_down_delta * k),
+                ((f.lateral_offset - b.lateral_offset).abs() / (t.side_lean_offset * k)).max(
+                    (f.shoulder_tilt_deg - b.shoulder_tilt_deg).abs() / (t.shoulder_tilt_deg * k),
+                ),
+            ]),
             // Shoulders hidden: judge only what the face shows.
-            FrameMode::FaceOnly => {
-                if f.face_size_abs > b.face_size_abs * (1.0 + t.leaning_in_rise * k) {
-                    Label::LeaningIn
-                } else if f.head_pitch_ears - b.head_pitch_ears
-                    > t.head_down_delta * EAR_PITCH_SCALE * k
-                {
-                    Label::HeadDown
-                } else {
-                    Label::Good
-                }
-            }
+            FrameMode::FaceOnly => Some([
+                0.0,
+                (f.face_size_abs - b.face_size_abs) / (b.face_size_abs * t.leaning_in_rise * k),
+                (f.head_pitch_ears - b.head_pitch_ears) / (t.head_down_delta * EAR_PITCH_SCALE * k),
+                0.0,
+            ]),
         }
+    }
+
+    /// The rules' opinion of one frame. The score follows the largest ratio: 1 at the baseline,
+    /// 0.5 at its threshold, where the rule fires, and 0 at twice the threshold. When several
+    /// rules fire, the first in [`BAD`] order names the posture.
+    pub fn opinion(&self, f: &Features, base: &Baseline) -> Option<Opinion> {
+        let ratios = self.ratios(f, base)?;
+        // f32::max skips NaN (a zero change over a zero threshold), which never fires a rule.
+        let max = ratios.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let worst = BAD
+            .into_iter()
+            .zip(ratios)
+            .find(|&(_, r)| r > 1.0)
+            .or_else(|| BAD.into_iter().zip(ratios).find(|&(_, r)| r == max))
+            .map_or(BAD[0], |(label, _)| label);
+        Some(Opinion {
+            good: (1.0 - max / 2.0).clamp(0.0, 1.0),
+            worst,
+        })
+    }
+
+    /// Label one frame by the rules alone. Priority when several rules match: ForwardHead,
+    /// LeaningIn, HeadDown, SideLean.
+    pub fn classify(&self, f: &Features, base: &Baseline) -> Label {
+        combine(self.opinion(f, base), None, 0.0).map_or(Label::Uncertain, |(label, _)| label)
     }
 }
 
@@ -238,6 +292,56 @@ mod tests {
             RuleClassifier::new(Thresholds::default(), Sensitivity::Medium).classify(&f, &b),
             Label::HeadDown
         );
+    }
+
+    #[test]
+    fn rule_score_follows_the_largest_ratio() {
+        let c = RuleClassifier::default();
+        let b = base();
+        assert_eq!(c.opinion(&good(), &b).unwrap().good, 1.0);
+        let mut f = good();
+        f.head_pitch = 0.05 + 0.06; // half the threshold
+        assert!((c.opinion(&f, &b).unwrap().good - 0.75).abs() < 1e-5);
+        f.neck_ratio = 0.4; // fires, and comes first by priority
+        f.head_pitch = 0.05 + 0.24; // twice its threshold
+        let o = c.opinion(&f, &b).unwrap();
+        assert_eq!(o.worst, Label::ForwardHead);
+        assert_eq!(o.good, 0.0);
+    }
+
+    #[test]
+    fn combine_weights_the_scores() {
+        let yolo = Opinion {
+            good: 0.1,
+            worst: Label::HeadDown,
+        };
+        let calm = Opinion {
+            good: 0.8,
+            worst: Label::LeaningIn,
+        };
+        let (label, score) = combine(Some(calm), Some(yolo), 0.5).unwrap();
+        assert!((score - 0.45).abs() < 1e-6);
+        assert_eq!(
+            label,
+            Label::HeadDown,
+            "rules see good posture, so YOLO names it"
+        );
+        let alarmed = Opinion { good: 0.3, ..calm };
+        assert_eq!(
+            combine(Some(alarmed), Some(yolo), 0.5).unwrap().0,
+            Label::LeaningIn
+        );
+        let content = Opinion { good: 0.9, ..yolo };
+        assert_eq!(
+            combine(Some(alarmed), Some(content), 0.5).unwrap().0,
+            Label::Good
+        );
+        assert_eq!(combine(None, Some(yolo), 0.5), Some((Label::HeadDown, 0.1)));
+        assert_eq!(
+            combine(Some(alarmed), None, 0.5),
+            Some((Label::LeaningIn, 0.3))
+        );
+        assert_eq!(combine(None, None, 0.5), None);
     }
 
     #[test]

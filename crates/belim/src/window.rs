@@ -8,7 +8,7 @@ use crate::Action;
 use crate::camera::CameraEntry;
 use crate::config::{BREAK_INTERVAL_MAX_MIN, Config, Theme};
 use crate::tray::{SENSITIVITIES, colour};
-use crate::worker::{Alert, Indicator, Setup, SharedPreview, Status};
+use crate::worker::{Alert, Indicator, Score, Setup, SharedPreview, Status};
 use crate::{platform, sound};
 use anyhow::{Context as _, Result, anyhow};
 use belim_core::APP_NAME;
@@ -73,9 +73,10 @@ pub struct Window {
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
     preview: SharedPreview,
-    /// The camera frame as a texture, and the pose seen in it.
+    /// The camera frame as a texture, and the pose and posture score seen in it.
     texture: Option<egui::TextureHandle>,
     pose: Option<Pose>,
+    score: Option<Score>,
     /// `Preview::seq` of the frame in `texture`.
     seq: u64,
     ui: UiState,
@@ -164,6 +165,7 @@ impl Window {
             preview,
             texture: None,
             pose: None,
+            score: None,
             seq: 0,
             ui: UiState::default(),
             window,
@@ -223,9 +225,10 @@ impl Window {
         });
         let texture = self.texture.as_ref();
         let pose = self.pose.as_ref().filter(|_| view.cfg.app.show_skeleton);
+        let score = self.score;
         let state = &mut self.ui;
         self.egui.run(&self.window, |ui| {
-            draw(ui, view, state, texture, pose, &mut actions);
+            draw(ui, view, state, texture, pose, score, &mut actions);
         });
         // SAFETY: the context made current in `open` stays current on this thread.
         unsafe {
@@ -248,6 +251,7 @@ impl Window {
             }
             self.seq = p.seq;
             self.pose = p.pose.clone();
+            self.score = p.score;
             (p.frame.width > 0)
                 .then(|| egui::ColorImage::from_rgb([p.frame.width, p.frame.height], &p.frame.data))
         };
@@ -275,6 +279,7 @@ fn draw(
     state: &mut UiState,
     texture: Option<&egui::TextureHandle>,
     pose: Option<&Pose>,
+    score: Option<Score>,
     actions: &mut Vec<Action>,
 ) {
     // egui may run a frame's UI twice; only the last pass counts.
@@ -293,7 +298,7 @@ fn draw(
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, egui::Sense::hover());
         let (picture, strip) = area.split_top_bottom_at_y(area.bottom() - 30.0);
-        preview(ui, picture, view.status, texture, pose);
+        preview(ui, picture, view.status, texture, pose, score);
         ui.painter_at(strip).text(
             strip.center(),
             egui::Align2::CENTER_CENTER,
@@ -625,13 +630,14 @@ fn banner(ui: &mut egui::Ui, status: &Status) {
 }
 
 /// The camera frame in `area`, mirrored like a mirror, framed in the status colour, with the
-/// detected skeleton and the recording progress on top.
+/// detected skeleton, the posture score and the recording progress on top.
 fn preview(
     ui: &egui::Ui,
     area: Rect,
     status: &Status,
     texture: Option<&egui::TextureHandle>,
     pose: Option<&Pose>,
+    score: Option<Score>,
 ) {
     let painter = ui.painter_at(area);
     let Some(texture) = texture else {
@@ -678,9 +684,27 @@ fn preview(
         egui::Stroke::new(5.0, colour),
         egui::StrokeKind::Inside,
     );
+    if let Some(score) = score {
+        score_badge(&painter, rect, score);
+    }
     if let Some(setup) = &status.setup {
         setup_overlay(&painter, rect, setup);
     }
+}
+
+/// The frame's posture score in the picture's top-left corner, and the models that gave it.
+fn score_badge(painter: &egui::Painter, rect: Rect, score: Score) {
+    let models = match (score.from_rules, score.from_yolo) {
+        (true, true) => "rules + YOLO",
+        (true, false) => "rules",
+        _ => "YOLO",
+    };
+    let text = format!("Posture score {:.0} · {models}", score.value * 100.0);
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
+    let at = rect.min + vec2(14.0, 14.0);
+    let background = Rect::from_min_size(at, galley.size()).expand(6.0);
+    painter.rect_filled(background, 6.0, Color32::from_black_alpha(150));
+    painter.galley(at, galley, Color32::WHITE);
 }
 
 /// Progress of recording the good posture, over the dimmed camera picture.

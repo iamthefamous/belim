@@ -4,9 +4,9 @@ This file covers only the vision and machine learning side of Belim: the models,
 between a camera frame and a posture label, and the measurements taken so far. The code for
 everything here is in `crates/belim-core`.
 
-There is no training code yet. Posture is judged by rules on top of a pretrained pose model. This
-folder is where the Python workspace for a learned classifier will live (`ml/.venv` and
-`ml/data/` are git-ignored).
+Posture is judged by rules on top of a pretrained pose model and, when it has been exported, by
+the posture YOLO trained in `ml/yolo`; their scores are combined (see Posture score). `ml/.venv`
+and `ml/data/` are git-ignored.
 
 ## Pipeline
 
@@ -17,7 +17,8 @@ frame (640x480 RGB, 5 fps)
   -> landmark model (256 px crop)  39 landmarks, 2D + world
   -> One Euro smoothing
   -> 9 posture features
-  -> rule classifier vs. the user's baseline   one label per frame
+  -> rule score vs. the user's baseline        0 to 1
+  -> posture score: rules + posture YOLO       YOLO optional, whole frame, every 2 s; one label per frame
   -> temporal filter                           Good / BadPending / Alerting / Away / Unknown
 ```
 
@@ -39,6 +40,12 @@ wheel and converted from TFLite to ONNX opset 13. Inference runs on the CPU with
 
 The landmark model's segmentation and heatmap outputs were removed in the conversion, so
 MediaPipe's heatmap refinement step (`RefineLandmarksFromHeatmap`) is not applied.
+
+The optional posture YOLO (`posture_yolo.onnx`, AGPL-3.0, git-ignored) is the YOLO11n model
+fine-tuned in `ml/yolo` and exported by `ml/yolo/export.py`. It sees the whole frame, letterboxed
+to 640x480, and has one class per posture. On the test session it names the right posture in 16
+of 32 photos but tells good from bad posture in 28 of 32, so Belim uses it for the score and lets
+the rules name the posture.
 
 ## Formulas
 
@@ -140,6 +147,32 @@ In Face-only mode only two rules apply: Leaning in on `face_size_abs` (same thre
 down on `head_pitch_ears` with threshold 0.12 × 2.5 × k. The 2.5 is there because ear distance is
 roughly 0.4 × shoulder width.
 
+### Posture score
+
+Each rule gives a ratio $r$: how far the frame has moved from the baseline towards that posture,
+divided by the rule's threshold from the table above. The rule fires when $r > 1$. The rules'
+score follows the largest ratio:
+
+$$s_\text{rules} = \operatorname{clamp}\big(1 - \tfrac{1}{2} \max r,\ 0,\ 1\big)$$
+
+so it is 1 at the baseline, 0.5 where a rule fires and 0 at twice the threshold. The posture
+YOLO's score is the good class's share of its four class scores, each the highest over all
+candidate boxes:
+
+$$s_\text{YOLO} = \frac{p_\text{good}}{p_\text{forward head} + p_\text{good} + p_\text{head down} + p_\text{side lean}}$$
+
+The posture score mixes them with the weight $w$ (`posture.yolo_weight` in the config, default
+0.5):
+
+$$s = (1 - w)\, s_\text{rules} + w\, s_\text{YOLO}$$
+
+Below 0.5 the frame is bad. The rules name the bad posture when one of them fires, because they
+know the user's baseline and tell leaning in from head forward; otherwise YOLO's highest bad class
+names it. If one model cannot judge the frame (the features are unreliable, or every YOLO class
+is below 0.25), the other decides alone. Without the YOLO file, or with $w = 0$, the labels are
+exactly the rule classifier's. YOLO runs every 2 s and the frames in between reuse its last
+score. The window shows the score, 0 to 100, on the camera picture.
+
 ### Temporal filter
 
 Per-frame labels are noisy, so alerts come from a 30 s sliding window.
@@ -180,11 +213,16 @@ ONNX conversion check against the original TFLite models (ONNX Runtime, random i
 On the test frame `reference/test_frame_480.png` with a plain centre crop, the best detection
 score is 0.806 and the pose-present score is 0.940.
 
+Posture YOLO, measured on 2026-12-15 on the same laptop and settings: load and optimise 161 ms,
+one 640x480 frame 136 ms. Run every 2 s, that is about 7% of one core. Given the same pixels, its
+good-posture share matches PyTorch's to within 2e-6 on all 32 test photos.
+
 ### Not measured yet
 
 - Landmark accuracy against the MediaPipe reference (`reference/reference_landmarks.json`). The
   planned golden test allows a mean error of 4 px and a maximum of 8 px on landmarks 0 to 12.
-- Classifier accuracy (precision, recall, confusion matrix). There is no labelled posture data yet.
+- Accuracy of the rules and of the combined posture score. Only the posture YOLO alone has been
+  measured (in `ml/yolo`).
 - Memory use, and CPU use of the whole app.
 
 ## Planned

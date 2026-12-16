@@ -57,6 +57,9 @@ pub struct PostureConfig {
     pub cooldown_s: u32,
     pub classifier: ClassifierKind,
     pub learned_model: String,
+    /// Share of the posture score that comes from the posture YOLO, when its model file is in
+    /// the models folder; the rules give the rest. 0 turns YOLO off.
+    pub yolo_weight: f32,
     pub thresholds: Thresholds,
 }
 
@@ -69,6 +72,7 @@ impl Default for PostureConfig {
             cooldown_s: 600,
             classifier: ClassifierKind::Rules,
             learned_model: "posture_classifier.onnx".into(),
+            yolo_weight: 0.5,
             thresholds: Thresholds::default(),
         }
     }
@@ -282,6 +286,13 @@ impl Config {
             86_400,
             d.posture.cooldown_s,
         );
+        check(
+            "posture.yolo_weight",
+            &mut p.yolo_weight,
+            0.0,
+            1.0,
+            d.posture.yolo_weight,
+        );
         let (t, dt) = (&mut p.thresholds, d.posture.thresholds);
         check(
             "thresholds.forward_head_drop",
@@ -491,6 +502,14 @@ mod tests {
     fn bad_enum_value_falls_back() {
         let cfg = Config::parse_lenient("[posture]\nsensitivity = \"extreme\"\n");
         assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn yolo_weight_is_0_to_1() {
+        let cfg = Config::parse_lenient("[posture]\nyolo_weight = 0\n");
+        assert_eq!(cfg.posture.yolo_weight, 0.0);
+        let cfg = Config::parse_lenient("[posture]\nyolo_weight = 1.5\n");
+        assert_eq!(cfg.posture.yolo_weight, 0.5);
     }
 
     #[test]
