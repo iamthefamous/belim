@@ -14,7 +14,8 @@ and `ml/data/` are git-ignored.
 frame (640x480 RGB, 5 fps)
   -> pose detector (224 px)        only when there is no tracked person
   -> rotated square ROI
-  -> landmark model (256 px crop)  39 landmarks, 2D + world
+  -> landmark model (256 px crop)  39 landmarks, 2D + world, 64x64 heatmaps
+  -> heatmap refinement            x, y from the heatmap around each landmark
   -> One Euro smoothing
   -> 9 posture features
   -> rule score vs. the user's baseline        0 to 1
@@ -36,10 +37,10 @@ wheel and converted from TFLite to ONNX opset 13. Inference runs on the CPU with
 | Model | Input | Output used |
 | --- | --- | --- |
 | `pose_detection.onnx` (11.9 MB) | 224x224x3, range [-1, 1] | 2254 anchors x (12 box and keypoint regressors, 1 score logit) |
-| `pose_landmark_full.onnx` (12.5 MB) | 256x256x3, range [0, 1] | 39 x (x, y, z, visibility logit, presence logit), pose-present score, 39 x 3 world coordinates in metres |
+| `pose_landmark_full.onnx` (12.8 MB) | 256x256x3, range [0, 1] | 39 x (x, y, z, visibility logit, presence logit), pose-present score, 64x64 heatmap per landmark, 39 x 3 world coordinates in metres |
 
-The landmark model's segmentation and heatmap outputs were removed in the conversion, so
-MediaPipe's heatmap refinement step (`RefineLandmarksFromHeatmap`) is not applied.
+The landmark model's segmentation output was removed in the conversion. Its heatmap output is
+kept for MediaPipe's heatmap refinement step (see Heatmap refinement below).
 
 The optional posture YOLO (`posture_yolo.onnx`, AGPL-3.0, git-ignored) is the YOLO11n model
 fine-tuned in `ml/yolo` and exported by `ml/yolo/export.py`. It sees the whole frame, letterboxed
@@ -51,7 +52,8 @@ the rules name the posture.
 
 ### Detector
 
-- Input: the frame is letterboxed into 224x224 with an affine warp (bilinear, black border).
+- Input: the frame is letterboxed into 224x224 with an affine warp (bilinear, black border),
+  rounded to whole grey levels as OpenCV does when it warps an 8-bit image.
 - Anchors: 2254 SSD anchors, the same as MediaPipe's `SsdAnchorsCalculator`.
 - Box decode per anchor $(a_x, a_y)$, with raw outputs $(r_x, r_y, r_w, r_h)$ and scale 224:
 
@@ -74,8 +76,19 @@ $[-0.5, 0.5]$ maps back to the frame as:
 
 $$x = c_x + \text{side}\,(n_x\cos\theta - n_y\sin\theta), \qquad y = c_y + \text{side}\,(n_x\sin\theta + n_y\cos\theta)$$
 
-The crop is sampled bilinearly with replicated edge pixels, and crop pixel $u$ maps to
-`corner + (u / 256) * edge`, as in OpenCV `warpPerspective`.
+The crop is sampled bilinearly with replicated edge pixels and rounded to whole grey levels, and
+crop pixel $u$ maps to `corner + (u / 256) * edge`, as in OpenCV `warpPerspective`.
+
+### Heatmap refinement
+
+Before projection, each landmark's crop position $(x, y)$ in $[0, 1]$ is refined with its layer of
+the 64x64 heatmap, as MediaPipe's `RefineLandmarksFromHeatmap` does with kernel 7. Over the 7x7
+cells $(r, c)$ around cell $(\lfloor 64y \rfloor, \lfloor 64x \rfloor)$, with confidence
+$w_{rc} = \sigma(h_{rc})$ of the heatmap logit:
+
+$$x' = \frac{\sum c\, w_{rc}}{64 \sum w_{rc}}, \qquad y' = \frac{\sum r\, w_{rc}}{64 \sum w_{rc}}$$
+
+The landmark keeps its position when no cell in the window reaches a confidence of 0.5.
 
 ### Smoothing
 
@@ -217,10 +230,53 @@ Posture YOLO, measured on 2026-12-15 on the same laptop and settings: load and o
 one 640x480 frame 136 ms. Run every 2 s, that is about 7% of one core. Given the same pixels, its
 good-posture share matches PyTorch's to within 2e-6 on all 32 test photos.
 
+### Landmark accuracy
+
+`crates/belim-core/tests/golden.rs` runs the detector and the landmark model on
+`reference/test_frame_480.png` and compares landmarks 0 to 12 (face and shoulders) with MediaPipe
+0.10.21's own output for that frame (`tools/make_reference.py`). The limits are a mean error of at
+most 4 px, a maximum of 8 px and both shoulders within 6 px. Measured on 2026-12-16:
+
+| Pass | MediaPipe reference | Mean, landmarks 0 to 12 | Max | Left shoulder | Right shoulder |
+| --- | --- | --- | --- | --- | --- |
+| 1, detector ROI | static image mode | 0.49 px | 1.38 px | 1.38 px | 0.54 px |
+| 2, MediaPipe's tracking ROI | tracking pass | 0.28 px | 1.58 px | 0.66 px | 1.58 px |
+| Belim's own tracking ROI (printed, not checked) | tracking pass | 4.43 px | 13.64 px | 4.38 px | 13.64 px |
+
+Before the two changes below, pass 1 had a mean error of 4.35 px and a maximum of 15.35 px:
+
+- Heatmap refinement. The landmark model is now exported with its heatmap output and Belim
+  refines the landmarks with it, as MediaPipe does. This alone brought pass 1 to 0.93 px mean and
+  3.86 px max.
+- Whole grey levels. MediaPipe warps the 8-bit image with OpenCV, so its model inputs hold whole
+  grey levels; Belim now rounds its bilinear samples the same way. On this frame the detector is
+  sensitive enough that rounding by at most half a grey level changes its ROI side from 942.7 to
+  947.7 px.
+
+The port was checked step by step against the original TFLite model in Python: on the same ROI,
+cropped by OpenCV, it returns Belim's landmarks to within 0.1 px, and fed OpenCV's letterbox it
+gives Belim's detector ROI to the last digit. Changing the conventions makes pass 1 worse: the opposite
+ROI rotation sign gives a mean of 13.8 px, sampling the crop at (u + 0.5) / 256 gives 4.7 px, and
+a black crop border 6.0 px.
+
+Pass 2 is checked on the ROI MediaPipe's own tracking pass used, which the reference records. The
+frame is a half-length portrait, so the full-body ROI is about 950 px square and reaches far below
+the frame: one crop pixel is 3.7 frame pixels, and one heatmap cell 15. MediaPipe builds the
+tracking ROI from landmarks 33 and 34 after heatmap refinement, which averages a 7x7 window of
+cells chosen by truncating the landmark's position, and landmark 33 sits on a cell boundary
+because the crop is centred on it. Belim's detector ROI ends 1.9 px of side away from MediaPipe's
+(947.7 against 949.6 px; the TFLite model fed OpenCV's letterbox in Python gives Belim's value, so
+the rest comes from inside MediaPipe's build). That small difference changes the window choice,
+and Belim's own tracking ROI, centred at (245.1, 427.7) with side 981.1 px, ends up several pixels
+from MediaPipe's, at (246.5, 421.4) with side 974.0 px. On MediaPipe's tracking ROI, Belim
+reproduces MediaPipe's tracking pass to 0.28 px.
+
+Cost: the heatmap output adds 0.25 MB to the landmark model and about 4.5 ms to each landmark
+run: 27.2 against 32.0 ms on average, timing both models in turn in one release build on the
+same laptop. The refinement step itself adds only about 2,000 sigmoids per frame.
+
 ### Not measured yet
 
-- Landmark accuracy against the MediaPipe reference (`reference/reference_landmarks.json`). The
-  planned golden test allows a mean error of 4 px and a maximum of 8 px on landmarks 0 to 12.
 - Accuracy of the rules and of the combined posture score. Only the posture YOLO alone has been
   measured (in `ml/yolo`).
 - Memory use, and CPU use of the whole app.

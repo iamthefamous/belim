@@ -6,7 +6,7 @@ use anyhow::Result;
 use belim_core::calibration::{Baseline, Calibrator, DriftMonitor};
 use belim_core::classifier::{Label, Opinion, RuleClassifier, Sensitivity, combine};
 use belim_core::clock::{Clock, SystemClock};
-use belim_core::features::{self, FrameMode};
+use belim_core::features::{self, Features, FrameMode};
 use belim_core::pipeline::{Pipeline, PipelineConfig};
 use belim_core::session::{SessionEvent, SittingTimer};
 use belim_core::temporal::{PostureMonitor, PostureState};
@@ -65,6 +65,8 @@ pub enum Command {
     ListCameras,
     /// Share frames and poses through [`SharedPreview`] while the window is open.
     SetPreview(bool),
+    /// Send a [`WorkerEvent::Processed`] for every processed frame.
+    SetFrameReports(bool),
     Quit,
 }
 
@@ -118,6 +120,8 @@ pub struct Status {
     pub sitting_min: u32,
     /// Minutes until the next break reminder, while the user is sitting and reminders are on.
     pub break_in_min: Option<u32>,
+    /// A break reminder has fired and the user has neither taken the break nor snoozed it.
+    pub break_due: bool,
     pub stats: Stats,
 }
 
@@ -141,6 +145,8 @@ pub enum WorkerEvent {
     Cameras(Vec<CameraEntry>),
     /// [`SharedPreview`] changed.
     Frame,
+    /// Sent after every processed frame while [`Command::SetFrameReports`] is on.
+    Processed(FrameReport),
 }
 
 /// The posture score of one frame.
@@ -150,6 +156,16 @@ pub struct Score {
     pub value: f32,
     pub from_rules: bool,
     pub from_yolo: bool,
+}
+
+/// What the worker made of one frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameReport {
+    pub state: PostureState,
+    pub label: Label,
+    pub score: Option<Score>,
+    pub mode: FrameMode,
+    pub sitting_s: f64,
 }
 
 /// The latest frame, pose and score, shared with the window while it is open. A frame of
@@ -204,7 +220,17 @@ pub fn spawn(
     let (tx, rx) = channel();
     let thread = std::thread::Builder::new()
         .name("belim-worker".into())
-        .spawn(move || Worker::new(cfg, models_dir, baseline_file, preview, emit).run(rx))
+        .spawn(move || {
+            Worker::new(
+                cfg,
+                models_dir,
+                baseline_file,
+                preview,
+                emit,
+                SystemClock::default(),
+            )
+            .run(rx)
+        })
         .expect("spawn worker thread");
     WorkerHandle {
         tx,
@@ -214,16 +240,17 @@ pub fn spawn(
 
 /// `baseline.json` in the data dir.
 #[derive(Serialize, Deserialize)]
-struct SavedBaseline {
-    camera: String,
+pub struct SavedBaseline {
+    /// Name of the camera the good posture was recorded with.
+    pub camera: String,
     width: usize,
     height: usize,
     /// Seconds since the Unix epoch.
     saved_at: u64,
-    baseline: Baseline,
+    pub baseline: Baseline,
 }
 
-fn load_baseline(path: &Path) -> Option<SavedBaseline> {
+pub fn load_baseline(path: &Path) -> Option<SavedBaseline> {
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text)
         .inspect_err(|e| log::warn!("ignoring {}: {e}", path.display()))
@@ -240,20 +267,73 @@ fn save_baseline(path: &Path, saved: &SavedBaseline) -> Result<()> {
     Ok(())
 }
 
+/// The posture YOLO, if its model file is in `models_dir` and `yolo_weight` gives it a say.
+pub fn load_yolo(models_dir: &Path, yolo_weight: f32) -> Option<PostureYolo> {
+    if yolo_weight <= 0.0 {
+        return None;
+    }
+    let path = models_dir.join(YOLO_FILE);
+    if !path.exists() {
+        log::info!("no {YOLO_FILE}; judging posture by the rules alone");
+        return None;
+    }
+    let start = Instant::now();
+    match PostureYolo::load(&path) {
+        Ok(y) => {
+            log::info!("posture YOLO loaded in {} ms", start.elapsed().as_millis());
+            Some(y)
+        }
+        Err(e) => {
+            log::warn!("{e}; judging posture by the rules alone");
+            None
+        }
+    }
+}
+
+/// Label one frame and score its posture: the rules against the user's good posture, combined
+/// with YOLO's opinion. YOLO only counts when there is a baseline, so callers can skip running
+/// it otherwise. Without features nobody is there; without a baseline the label is Uncertain.
+pub fn judge(
+    features: Option<&Features>,
+    baseline: Option<&Baseline>,
+    classifier: &RuleClassifier,
+    yolo: Option<Opinion>,
+    yolo_weight: f32,
+) -> (Label, Option<Score>) {
+    let (f, b) = match (features, baseline) {
+        (None, _) => return (Label::Away, None),
+        (Some(_), None) => return (Label::Uncertain, None),
+        (Some(f), Some(b)) => (f, b),
+    };
+    let rules = classifier.opinion(f, b);
+    match combine(rules, yolo, yolo_weight) {
+        Some((label, value)) => (
+            label,
+            Some(Score {
+                value,
+                from_rules: rules.is_some(),
+                from_yolo: yolo.is_some(),
+            }),
+        ),
+        None => (Label::Uncertain, None),
+    }
+}
+
 struct Calibration {
     collect_from: f64,
     until: f64,
     calibrator: Calibrator,
 }
 
-struct Worker<E> {
+struct Worker<E, C> {
     cfg: Config,
     models_dir: PathBuf,
     baseline_file: PathBuf,
     preview: SharedPreview,
     preview_on: bool,
+    frame_reports: bool,
     emit: E,
-    clock: SystemClock,
+    clock: C,
 
     camera: Option<Capture>,
     /// Loaded with the camera and dropped on pause, to free the models' memory.
@@ -291,13 +371,14 @@ struct Worker<E> {
     breaks: u32,
 }
 
-impl<E: Fn(WorkerEvent)> Worker<E> {
+impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
     fn new(
         cfg: Config,
         models_dir: PathBuf,
         baseline_file: PathBuf,
         preview: SharedPreview,
         emit: E,
+        clock: C,
     ) -> Self {
         Self {
             baseline: load_baseline(&baseline_file),
@@ -309,8 +390,9 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             baseline_file,
             preview,
             preview_on: false,
+            frame_reports: false,
             emit,
-            clock: SystemClock::default(),
+            clock,
             camera: None,
             pipeline: None,
             yolo: None,
@@ -403,7 +485,7 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                 self.calibration_result = None;
             }
             Command::TakeBreak | Command::StartStretch => {
-                self.timer.reset(now);
+                self.timer.start_break();
                 self.breaks += 1;
                 let idea = self.next_break_idea();
                 self.notify("Break", idea);
@@ -427,6 +509,7 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                     self.set_preview(None);
                 }
             }
+            Command::SetFrameReports(on) => self.frame_reports = on,
         }
     }
 
@@ -494,7 +577,7 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             }
         }
         if self.yolo.is_none() {
-            self.yolo = self.load_yolo();
+            self.yolo = load_yolo(&self.models_dir, self.cfg.posture.yolo_weight);
         }
         let c = &self.cfg.camera;
         match Capture::open(c.index, c.width, c.height) {
@@ -509,29 +592,6 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                     "Camera unavailable",
                     "It may be unplugged or in use by another app. Trying again every minute.",
                 );
-            }
-        }
-    }
-
-    /// The posture YOLO, if its model file is in the models folder and it has a weight.
-    fn load_yolo(&self) -> Option<PostureYolo> {
-        if self.cfg.posture.yolo_weight <= 0.0 {
-            return None;
-        }
-        let path = self.models_dir.join(YOLO_FILE);
-        if !path.exists() {
-            log::info!("no {YOLO_FILE}; judging posture by the rules alone");
-            return None;
-        }
-        let start = Instant::now();
-        match PostureYolo::load(&path) {
-            Ok(y) => {
-                log::info!("posture YOLO loaded in {} ms", start.elapsed().as_millis());
-                Some(y)
-            }
-            Err(e) => {
-                log::warn!("{e}; judging posture by the rules alone");
-                None
             }
         }
     }
@@ -564,12 +624,9 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             self.open_camera();
         }
         match self.camera.as_mut() {
-            // Nobody is being watched, which counts as being away.
-            None => {
-                self.monitor.update(now, Label::Away);
-                let event = self.timer.update(now, false);
-                self.on_session_event(event);
-            }
+            // Paused or no camera: whether the user sits or has left is unknown, so this time
+            // counts as neither sitting nor a break.
+            None => self.timer.freeze(now),
             Some(camera) => {
                 let due = now >= self.next_frame_at;
                 match camera.read(due.then_some(&mut self.frame)) {
@@ -616,25 +673,17 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             self.finish_calibration();
         }
 
-        let (label, score) = match (&features, &self.baseline) {
-            (None, _) => (Label::Away, None),
-            (Some(_), None) => (Label::Uncertain, None),
-            (Some(f), Some(b)) => {
-                let rules = self.classifier.opinion(f, &b.baseline);
-                let yolo = self.yolo_opinion(now);
-                match combine(rules, yolo, self.cfg.posture.yolo_weight) {
-                    Some((label, value)) => (
-                        label,
-                        Some(Score {
-                            value,
-                            from_rules: rules.is_some(),
-                            from_yolo: yolo.is_some(),
-                        }),
-                    ),
-                    None => (Label::Uncertain, None),
-                }
-            }
+        let yolo = match (&features, &self.baseline) {
+            (Some(_), Some(_)) => self.yolo_opinion(now),
+            _ => None,
         };
+        let (label, score) = judge(
+            features.as_ref(),
+            self.baseline.as_ref().map(|b| &b.baseline),
+            &self.classifier,
+            yolo,
+            self.cfg.posture.yolo_weight,
+        );
         if self.preview_on {
             self.set_preview(Some((&self.frame, pose.as_ref(), score)));
         }
@@ -657,6 +706,15 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
         let away = state == PostureState::Away;
         let event = self.timer.update(now, !away);
         self.on_session_event(event);
+        if self.frame_reports {
+            (self.emit)(WorkerEvent::Processed(FrameReport {
+                state,
+                label,
+                score,
+                mode: self.mode,
+                sitting_s: self.timer.sitting_s(now),
+            }));
+        }
         if let (Some(f), Some(b)) = (&features, &self.baseline)
             && self.drift.update(now, f, &b.baseline)
             && !self.drift_reported
@@ -865,6 +923,7 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
                 .due_in_s(now)
                 .filter(|_| self.camera.is_some())
                 .map(|s| (s / 60.0).ceil() as u32),
+            break_due: self.timer.break_due(),
             stats: Stats {
                 watched_min: (self.watched_s / 60.0) as u32,
                 good_min: (self.good_s / 60.0) as u32,
@@ -882,5 +941,519 @@ impl<E: Fn(WorkerEvent)> Worker<E> {
             (self.emit)(WorkerEvent::Status(status.clone()));
             self.last_status = Some(status);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use belim_core::clock::FakeClock;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const MIN: f64 = 60.0;
+
+    /// A worker whose models folder does not exist, so it never opens a camera.
+    fn worker() -> Worker<impl Fn(WorkerEvent), FakeClock> {
+        Worker::new(
+            Config::default(),
+            PathBuf::from("/nonexistent/belim/models"),
+            PathBuf::from("/nonexistent/belim/baseline.json"),
+            SharedPreview::default(),
+            |_| {},
+            FakeClock::default(),
+        )
+    }
+
+    /// What `process` tells the sitting timer, once a second for `seconds`.
+    fn watch<E: Fn(WorkerEvent)>(w: &mut Worker<E, FakeClock>, seconds: f64, present: bool) {
+        let end = w.clock.now() + seconds;
+        while w.clock.now() < end {
+            let event = w.timer.update(w.clock.now(), present);
+            w.on_session_event(event);
+            w.clock.advance(1.0);
+        }
+    }
+
+    /// The worker loop without a camera, once a second for `seconds`.
+    fn idle<E: Fn(WorkerEvent)>(w: &mut Worker<E, FakeClock>, seconds: f64) {
+        let end = w.clock.now() + seconds;
+        while w.clock.now() < end {
+            w.tick();
+            w.clock.advance(1.0);
+        }
+    }
+
+    #[test]
+    fn take_a_break_then_walk_away_counts_one_break() {
+        let mut w = worker();
+        watch(&mut w, 20.0 * MIN, true);
+        w.handle(Command::TakeBreak);
+        watch(&mut w, 3.0 * MIN + 30.0, false);
+        assert_eq!(w.breaks, 1);
+    }
+
+    #[test]
+    fn pause_counts_no_break_and_keeps_sitting_time() {
+        let mut w = worker();
+        watch(&mut w, 20.0 * MIN, true);
+        let sitting = w.timer.sitting_s(w.clock.now());
+        w.handle(Command::Pause(Duration::from_secs(30 * 60)));
+        idle(&mut w, 5.0 * MIN);
+        assert_eq!(w.breaks, 0);
+        w.handle(Command::Resume);
+        let now = w.clock.now();
+        assert_eq!(w.timer.update(now, true), None);
+        assert!((w.timer.sitting_s(now) - sitting).abs() < 1e-6);
+    }
+
+    #[test]
+    fn camera_unavailable_counts_no_break_and_keeps_sitting_time() {
+        let mut w = worker();
+        watch(&mut w, 20.0 * MIN, true);
+        let sitting = w.timer.sitting_s(w.clock.now());
+        idle(&mut w, 10.0 * MIN);
+        assert!(w.camera.is_none() && w.problem.is_some());
+        assert_eq!(w.breaks, 0);
+        let now = w.clock.now();
+        assert_eq!(w.timer.update(now, true), None);
+        assert!((w.timer.sitting_s(now) - sitting).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snooze_is_offered_only_when_a_break_is_due() {
+        let mut w = worker();
+        watch(&mut w, 10.0 * MIN, true);
+        assert!(!w.status(w.clock.now()).break_due);
+        let due = w.timer.due_in_s(w.clock.now());
+        w.handle(Command::SnoozeBreak);
+        assert_eq!(w.timer.due_in_s(w.clock.now()), due);
+        watch(&mut w, 36.0 * MIN, true);
+        assert!(w.status(w.clock.now()).break_due);
+        w.handle(Command::SnoozeBreak);
+        assert!(!w.status(w.clock.now()).break_due);
+    }
+
+    type Events = Rc<RefCell<Vec<WorkerEvent>>>;
+
+    /// Sit until the first reminder has fired, with the clock a second past it.
+    fn sit_until_reminded<E: Fn(WorkerEvent)>(w: &mut Worker<E, FakeClock>) {
+        watch(w, 45.0 * MIN + 1.0, true);
+    }
+
+    /// Like `worker`, and a list of everything it tells the main thread.
+    fn recording_worker() -> (Worker<impl Fn(WorkerEvent), FakeClock>, Events) {
+        let events = Events::default();
+        let sink = Rc::clone(&events);
+        let w = Worker::new(
+            Config::default(),
+            PathBuf::from("/nonexistent/belim/models"),
+            PathBuf::from("/nonexistent/belim/baseline.json"),
+            SharedPreview::default(),
+            move |e| sink.borrow_mut().push(e),
+            FakeClock::default(),
+        );
+        (w, events)
+    }
+
+    fn notifications(events: &Events, kind: Alert) -> usize {
+        let is_kind =
+            |e: &&WorkerEvent| matches!(e, WorkerEvent::Notify { alert, .. } if *alert == kind);
+        events.borrow().iter().filter(is_kind).count()
+    }
+
+    fn reports(events: &Events) -> Vec<FrameReport> {
+        let report = |e: &WorkerEvent| match e {
+            WorkerEvent::Processed(r) => Some(*r),
+            _ => None,
+        };
+        events.borrow().iter().filter_map(report).collect()
+    }
+
+    #[test]
+    fn a_due_break_stays_due_while_the_camera_is_gone() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+        idle(&mut w, 10.0 * MIN);
+        let status = w.status(w.clock.now());
+        assert!(status.break_due);
+        assert_eq!(status.break_in_min, None);
+        assert_eq!(w.breaks, 0);
+        assert_ne!(w.monitor.state(), PostureState::Away);
+    }
+
+    #[test]
+    fn snoozing_while_the_camera_is_gone_counts_from_the_return() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        idle(&mut w, 10.0 * MIN);
+        w.handle(Command::SnoozeBreak);
+        assert!(!w.status(w.clock.now()).break_due);
+        idle(&mut w, 30.0 * MIN);
+        watch(&mut w, 10.0 * MIN, true);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+        watch(&mut w, 1.0, true);
+        assert_eq!(notifications(&events, Alert::Break), 2);
+        assert!(w.status(w.clock.now()).break_due);
+    }
+
+    #[test]
+    fn pausing_keeps_a_due_break_due() {
+        let (mut w, _) = recording_worker();
+        sit_until_reminded(&mut w);
+        w.handle(Command::Pause(Duration::from_secs(30 * 60)));
+        idle(&mut w, 5.0 * MIN);
+        let status = w.status(w.clock.now());
+        assert_eq!(status.indicator, Indicator::Paused);
+        assert!(status.break_due);
+        assert_eq!(w.breaks, 0);
+    }
+
+    #[test]
+    fn a_pause_that_runs_out_resumes_without_losing_the_sitting_time() {
+        let (mut w, _) = recording_worker();
+        watch(&mut w, 20.0 * MIN, true);
+        w.handle(Command::Pause(Duration::from_secs(5 * 60)));
+        idle(&mut w, 6.0 * MIN);
+        assert!(w.paused_until.is_none());
+        assert_ne!(w.status(w.clock.now()).indicator, Indicator::Paused);
+        assert_eq!(w.breaks, 0);
+        let now = w.clock.now();
+        assert_eq!(w.timer.update(now, true), None);
+        assert!((w.timer.sitting_s(now) - 20.0 * MIN).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_ignored_reminder_comes_back_after_another_interval_not_every_frame() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+        watch(&mut w, 45.0 * MIN - 1.0, true);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+        watch(&mut w, 1.0, true);
+        assert_eq!(notifications(&events, Alert::Break), 2);
+    }
+
+    #[test]
+    fn the_reminder_says_how_long_the_user_has_been_sitting() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        let events = events.borrow();
+        let body = events.iter().find_map(|e| match e {
+            WorkerEvent::Notify {
+                alert: Alert::Break,
+                body,
+                ..
+            } => Some(body),
+            _ => None,
+        });
+        assert!(body.is_some_and(|b| b.starts_with("You have been sitting for 45 min.")));
+    }
+
+    #[test]
+    fn taking_a_break_clears_a_due_reminder_and_counts_once() {
+        for command in [Command::TakeBreak, Command::StartStretch] {
+            let (mut w, events) = recording_worker();
+            sit_until_reminded(&mut w);
+            assert!(w.status(w.clock.now()).break_due);
+            w.handle(command);
+            let status = w.status(w.clock.now());
+            assert!(!status.break_due, "{command:?}");
+            assert_eq!(status.sitting_min, 0);
+            assert_eq!(w.breaks, 1);
+            assert_eq!(notifications(&events, Alert::Info), 1);
+            watch(&mut w, 10.0 * MIN, false);
+            assert_eq!(w.breaks, 1, "{command:?}: walking away counted again");
+        }
+    }
+
+    #[test]
+    fn the_interval_off_stops_reminders_and_turning_it_on_reminds_again() {
+        let (mut w, events) = recording_worker();
+        watch(&mut w, 10.0 * MIN, true);
+        w.handle(Command::SetBreakInterval(0));
+        assert_eq!(w.timer.due_in_s(w.clock.now()), None);
+        watch(&mut w, 3.0 * 60.0 * MIN, true);
+        assert_eq!(notifications(&events, Alert::Break), 0);
+        assert!(!w.status(w.clock.now()).break_due);
+        w.handle(Command::SetBreakInterval(30));
+        watch(&mut w, 1.0, true);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+    }
+
+    #[test]
+    fn a_longer_interval_clears_a_due_reminder_in_the_status() {
+        let (mut w, _) = recording_worker();
+        sit_until_reminded(&mut w);
+        assert!(w.status(w.clock.now()).break_due);
+        w.handle(Command::SetBreakInterval(60));
+        assert!(!w.status(w.clock.now()).break_due);
+        let due = w.timer.due_in_s(w.clock.now()).unwrap();
+        assert!((due - (60.0 * MIN - w.clock.now())).abs() < 1e-6);
+    }
+
+    #[test]
+    fn choosing_the_interval_that_is_already_set_changes_nothing() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        w.handle(Command::SnoozeBreak);
+        let due = w.timer.due_in_s(w.clock.now());
+        w.handle(Command::SetBreakInterval(w.cfg.breaks.interval_min));
+        assert_eq!(
+            w.timer.due_in_s(w.clock.now()),
+            due,
+            "the snooze was undone"
+        );
+        watch(&mut w, 1.0, true);
+        assert_eq!(
+            notifications(&events, Alert::Break),
+            1,
+            "reminded again at once"
+        );
+    }
+
+    #[test]
+    fn choosing_the_interval_that_is_already_set_keeps_a_due_reminder_due() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+        let due = w.timer.due_in_s(w.clock.now());
+        w.handle(Command::SetBreakInterval(w.cfg.breaks.interval_min));
+        assert!(w.status(w.clock.now()).break_due);
+        assert_eq!(w.timer.due_in_s(w.clock.now()), due);
+        watch(&mut w, 1.0, true);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+    }
+
+    #[test]
+    fn choosing_another_interval_after_a_snooze_counts_from_the_start_of_sitting() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        w.handle(Command::SnoozeBreak);
+        w.handle(Command::SetBreakInterval(90));
+        let due = w.timer.due_in_s(w.clock.now()).unwrap();
+        assert!((due - (90.0 * MIN - w.clock.now())).abs() < 1e-6, "{due}");
+        watch(&mut w, 40.0 * MIN, true);
+        assert_eq!(notifications(&events, Alert::Break), 1);
+    }
+
+    fn features() -> Features {
+        Features {
+            neck_ratio: 0.5,
+            head_pitch: 0.05,
+            face_scale: 0.2,
+            face_size_abs: 0.06,
+            head_pitch_ears: 0.12,
+            shoulder_width_px: 200.0,
+            mode: FrameMode::Full,
+            ..Features::default()
+        }
+    }
+
+    fn opinion(good: f32, worst: Label) -> Option<Opinion> {
+        Some(Opinion { good, worst })
+    }
+
+    #[test]
+    fn nobody_in_view_is_away_whatever_else_is_known() {
+        let c = RuleClassifier::default();
+        let b = Baseline::from_single(&features());
+        let yolo = opinion(0.9, Label::HeadDown);
+        assert_eq!(judge(None, Some(&b), &c, yolo, 0.5), (Label::Away, None));
+        assert_eq!(judge(None, None, &c, None, 0.5), (Label::Away, None));
+    }
+
+    #[test]
+    fn without_a_good_posture_on_record_a_frame_is_uncertain() {
+        let c = RuleClassifier::default();
+        let f = features();
+        let yolo = opinion(0.1, Label::HeadDown);
+        assert_eq!(
+            judge(Some(&f), None, &c, yolo, 0.5),
+            (Label::Uncertain, None)
+        );
+    }
+
+    #[test]
+    fn the_rules_alone_score_the_baseline_posture_as_good() {
+        let c = RuleClassifier::default();
+        let f = features();
+        let b = Baseline::from_single(&f);
+        let (label, score) = judge(Some(&f), Some(&b), &c, None, 0.5);
+        assert_eq!(label, Label::Good);
+        let score = score.expect("a score");
+        assert_eq!(score.value, 1.0);
+        assert!(score.from_rules && !score.from_yolo);
+    }
+
+    #[test]
+    fn rules_and_yolo_agreeing_on_a_slouch_name_the_rules_posture() {
+        let c = RuleClassifier::default();
+        let b = Baseline::from_single(&features());
+        let slouch = Features {
+            neck_ratio: 0.3,
+            ..features()
+        };
+        let yolo = opinion(0.1, Label::HeadDown);
+        let (label, score) = judge(Some(&slouch), Some(&b), &c, yolo, 0.5);
+        assert_eq!(label, Label::ForwardHead);
+        let score = score.expect("a score");
+        assert!(score.value < 0.5);
+        assert!(score.from_rules && score.from_yolo);
+    }
+
+    #[test]
+    fn yolo_judges_alone_when_the_rules_cannot() {
+        let c = RuleClassifier::default();
+        let b = Baseline::from_single(&features());
+        let unreadable = Features {
+            mode: FrameMode::Uncertain,
+            ..features()
+        };
+        let yolo = opinion(0.1, Label::HeadDown);
+        let (label, score) = judge(Some(&unreadable), Some(&b), &c, yolo, 0.5);
+        assert_eq!(label, Label::HeadDown);
+        let score = score.expect("a score");
+        assert!(!score.from_rules && score.from_yolo);
+        let (label, score) = judge(Some(&unreadable), Some(&b), &c, None, 0.5);
+        assert_eq!((label, score), (Label::Uncertain, None));
+    }
+
+    fn repo() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// A folder in the system temp dir that is removed when dropped.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("belim-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn yolo_is_off_without_a_weight_a_model_file_or_a_readable_model() {
+        let models = repo().join("models");
+        assert!(load_yolo(&models, 0.0).is_none());
+        assert!(load_yolo(&models, -1.0).is_none());
+        assert!(load_yolo(&repo().join("no-such-models"), 0.5).is_none());
+        let broken = TempDir::new("broken-yolo");
+        std::fs::write(broken.0.join(YOLO_FILE), b"not an onnx model").unwrap();
+        assert!(load_yolo(&broken.0, 0.5).is_none());
+    }
+
+    #[test]
+    fn yolo_loads_from_the_models_folder_when_it_has_a_weight() {
+        assert!(load_yolo(&repo().join("models"), 0.5).is_some());
+    }
+
+    fn person() -> RgbFrame {
+        let img = image::open(repo().join("reference/test_frame_480.png"))
+            .expect("reference frame")
+            .to_rgb8();
+        let (width, height) = (img.width() as usize, img.height() as usize);
+        RgbFrame::from_rgb(width, height, img.into_raw())
+    }
+
+    /// A worker that has loaded the pose models, so `process` can be called on frames.
+    fn seeing_worker() -> (Worker<impl Fn(WorkerEvent), FakeClock>, Events) {
+        let (mut w, events) = recording_worker();
+        w.pipeline = Some(
+            Pipeline::load(&repo().join("models"), PipelineConfig::default()).expect("pose models"),
+        );
+        w.frame = person();
+        (w, events)
+    }
+
+    #[test]
+    fn processed_frames_are_reported_only_while_asked_for() {
+        let (mut w, events) = seeing_worker();
+        w.process();
+        assert!(reports(&events).is_empty());
+        w.handle(Command::SetFrameReports(true));
+        w.clock.advance(1.0);
+        w.process();
+        let [report] = reports(&events)[..] else {
+            panic!("expected one report");
+        };
+        assert_eq!(report.mode, FrameMode::Full);
+        assert_eq!(report.label, Label::Uncertain, "no good posture on record");
+        assert_eq!(report.score, None);
+        assert!(
+            (report.sitting_s - 1.0).abs() < 1e-6,
+            "{}",
+            report.sitting_s
+        );
+        w.handle(Command::SetFrameReports(false));
+        w.clock.advance(1.0);
+        w.process();
+        assert_eq!(reports(&events).len(), 1);
+    }
+
+    #[test]
+    fn a_frame_like_the_saved_good_posture_scores_high() {
+        let (mut w, events) = seeing_worker();
+        let mut once = Pipeline::load(
+            &repo().join("models"),
+            PipelineConfig {
+                smoothing: None,
+                ..PipelineConfig::default()
+            },
+        )
+        .expect("pose models");
+        let pose = once
+            .process(&w.frame, 0.0)
+            .unwrap()
+            .cloned()
+            .expect("a person");
+        let good = features::compute(&pose, w.frame.width as f32);
+        w.baseline = Some(SavedBaseline {
+            camera: String::new(),
+            width: w.frame.width,
+            height: w.frame.height,
+            saved_at: 0,
+            baseline: Baseline::from_single(&good),
+        });
+        w.handle(Command::SetFrameReports(true));
+        w.process();
+        let [report] = reports(&events)[..] else {
+            panic!("expected one report");
+        };
+        assert_eq!(report.label, Label::Good);
+        assert_eq!(report.state, PostureState::Good);
+        let score = report.score.expect("a score");
+        assert!(score.value > 0.9, "{}", score.value);
+        assert!(score.from_rules && !score.from_yolo);
+    }
+
+    #[test]
+    fn leaving_the_frame_for_three_minutes_counts_one_break() {
+        let (mut w, events) = seeing_worker();
+        w.handle(Command::SetFrameReports(true));
+        w.process();
+        let empty = RgbFrame::new(w.frame.width, w.frame.height);
+        w.frame = empty;
+        for _ in 0..21 {
+            w.clock.advance(10.0);
+            w.process();
+        }
+        assert_eq!(w.breaks, 1);
+        let reports = reports(&events);
+        let last = reports.last().expect("reports");
+        assert_eq!(last.state, PostureState::Away);
+        assert_eq!(last.label, Label::Away);
+        assert_eq!(last.mode, FrameMode::Uncertain);
+        assert_eq!(last.sitting_s, 0.0);
     }
 }

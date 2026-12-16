@@ -32,12 +32,35 @@ export TF_CPP_MIN_LOG_LEVEL=3
 "$WORK/conv/bin/python" -m tf2onnx.convert --tflite "$WORK/pose_landmark_full.tflite" \
     --output "$WORK/pose_landmark_full_all.onnx" --opset 13
 
-# 5. Keep only the outputs the app needs (drops segmentation + heatmap branches).
+# 5. Keep only the outputs the app needs: landmarks, pose score, heatmap (for MediaPipe's
+#    heatmap refinement) and world landmarks. Drops the segmentation branch.
 WORK="$WORK" "$WORK/conv/bin/python" - <<'PYEOF'
 import os, onnx.utils
 onnx.utils.extract_model(os.path.join(os.environ["WORK"], "pose_landmark_full_all.onnx"), "models/pose_landmark_full.onnx",
-                         ["input_1"], ["Identity", "Identity_1", "Identity_4"])
+                         ["input_1"], ["Identity", "Identity_1", "Identity_3", "Identity_4"])
 print("pruned landmark model written")
+PYEOF
+
+# 6. Compare every kept output with the original TFLite model on seeded random input.
+#    tf2onnx names its folded constants differently on each run, so the files are not
+#    byte-identical between runs; their weights and outputs are.
+WORK="$WORK" "$WORK/conv/bin/python" - <<'PYEOF'
+import os
+import numpy as np
+import onnxruntime as ort
+import tensorflow as tf
+rng = np.random.default_rng(0)
+for tflite, onnx_file, size, low in [("pose_detection.tflite", "models/pose_detection.onnx", 224, -1.0),
+                                     ("pose_landmark_full.tflite", "models/pose_landmark_full.onnx", 256, 0.0)]:
+    x = rng.uniform(low, 1.0, (1, size, size, 3)).astype(np.float32)
+    it = tf.lite.Interpreter(model_path=os.path.join(os.environ["WORK"], tflite))
+    it.allocate_tensors()
+    it.set_tensor(it.get_input_details()[0]["index"], x)
+    it.invoke()
+    expected = {d["name"]: it.get_tensor(d["index"]) for d in it.get_output_details()}
+    session = ort.InferenceSession(onnx_file)
+    for out, got in zip(session.get_outputs(), session.run(None, {"input_1": x})):
+        print(f"{onnx_file} {out.name} {list(got.shape)}: max abs diff {np.abs(got - expected[out.name]).max():.2g}")
 PYEOF
 
 echo "Done. Models in ./models"

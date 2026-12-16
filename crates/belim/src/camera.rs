@@ -79,10 +79,30 @@ pub fn list() -> Vec<CameraEntry> {
     cameras
 }
 
+/// Whether [`Capture::read`] can convert this pixel format.
+pub fn is_supported(format: FrameFormat) -> bool {
+    FORMATS.contains(&format)
+}
+
+/// Open camera `index` without starting the stream.
+fn device(index: u32) -> Result<Camera> {
+    let any = RequestedFormat::with_formats(RequestedFormatType::None, &FORMATS);
+    Camera::new(CameraIndex::Index(index), any).with_context(|| format!("opening camera {index}"))
+}
+
+/// Every format camera `index` offers, including ones Belim cannot read.
+pub fn formats(index: u32) -> Result<Vec<CameraFormat>> {
+    let mut formats = device(index)?
+        .compatible_camera_formats()
+        .context("reading camera formats")?;
+    formats.sort_by_key(|f| (f.format(), f.width(), f.height(), f.frame_rate()));
+    Ok(formats)
+}
+
 /// Pick the capture format: the smallest size that is at least `width` x `height` (or the
 /// largest one if none is), then the preferred pixel format, then the rate closest to
 /// [`CAMERA_FPS`].
-fn choose_format(formats: &[CameraFormat], width: u32, height: u32) -> Option<CameraFormat> {
+pub fn choose_format(formats: &[CameraFormat], width: u32, height: u32) -> Option<CameraFormat> {
     formats
         .iter()
         .copied()
@@ -113,9 +133,7 @@ pub struct Capture {
 impl Capture {
     /// Open camera `index` and start streaming at about `width` x `height`.
     pub fn open(index: u32, width: u32, height: u32) -> Result<Capture> {
-        let any = RequestedFormat::with_formats(RequestedFormatType::None, &FORMATS);
-        let mut camera = Camera::new(CameraIndex::Index(index), any)
-            .with_context(|| format!("opening camera {index}"))?;
+        let mut camera = device(index)?;
         let formats = camera
             .compatible_camera_formats()
             .context("reading camera formats")?;
@@ -218,6 +236,39 @@ mod tests {
         assert_eq!(
             choose_format(&[format(640, 480, FrameFormat::GRAY, 30)], 640, 480),
             None
+        );
+    }
+
+    #[test]
+    fn a_format_is_supported_exactly_when_it_can_be_chosen() {
+        for f in [
+            FrameFormat::YUYV,
+            FrameFormat::NV12,
+            FrameFormat::MJPEG,
+            FrameFormat::RAWRGB,
+            FrameFormat::GRAY,
+            FrameFormat::RAWBGR,
+        ] {
+            let chosen = choose_format(&[format(640, 480, f, 30)], 640, 480);
+            assert_eq!(chosen.is_some(), is_supported(f), "{f}");
+        }
+    }
+
+    #[test]
+    fn no_formats_means_no_choice() {
+        assert_eq!(choose_format(&[], 640, 480), None);
+    }
+
+    #[test]
+    fn the_closest_frame_rate_to_30_wins_among_equal_formats() {
+        let formats = [
+            format(640, 480, FrameFormat::YUYV, 5),
+            format(640, 480, FrameFormat::YUYV, 24),
+            format(640, 480, FrameFormat::YUYV, 60),
+        ];
+        assert_eq!(
+            choose_format(&formats, 640, 480),
+            Some(format(640, 480, FrameFormat::YUYV, 24))
         );
     }
 }
