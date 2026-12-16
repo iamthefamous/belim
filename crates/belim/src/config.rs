@@ -477,6 +477,7 @@ impl Dirs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
 
     #[test]
     fn defaults_round_trip() {
@@ -558,37 +559,19 @@ mod tests {
         assert_eq!(cfg.posture.learned_model, "posture_classifier.onnx");
     }
 
-    /// A folder in the system temp dir that is removed when dropped.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("belim-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn load_of_a_missing_file_gives_the_defaults_and_creates_nothing() {
         let dir = TempDir::new("config-missing");
-        let path = dir.0.join("settings").join("config.toml");
+        let path = dir.path().join("settings").join("config.toml");
         assert_eq!(Config::load(&path).unwrap(), Config::default());
         assert!(!path.exists());
-        assert!(!dir.0.join("settings").exists());
+        assert!(!dir.path().join("settings").exists());
     }
 
     #[test]
     fn load_keeps_valid_values_and_replaces_invalid_ones() {
         let dir = TempDir::new("config-lenient");
-        let path = dir.0.join("config.toml");
+        let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
             "[breaks]\ninterval_min = 90\n[camera]\nindex = \"two\"\n",
@@ -602,7 +585,7 @@ mod tests {
     #[test]
     fn load_of_a_file_that_is_not_toml_gives_the_defaults() {
         let dir = TempDir::new("config-garbage");
-        let path = dir.0.join("config.toml");
+        let path = dir.path().join("config.toml");
         std::fs::write(&path, "[breaks\ninterval_min == ??").unwrap();
         assert_eq!(Config::load(&path).unwrap(), Config::default());
     }
@@ -610,14 +593,14 @@ mod tests {
     #[test]
     fn load_of_a_path_that_cannot_be_read_is_an_error_naming_it() {
         let dir = TempDir::new("config-unreadable");
-        let err = Config::load(&dir.0).unwrap_err();
+        let err = Config::load(dir.path()).unwrap_err();
         assert!(format!("{err:#}").contains("reading"), "{err:#}");
     }
 
     #[test]
     fn load_or_create_writes_the_defaults_once_and_never_overwrites() {
         let dir = TempDir::new("config-create");
-        let path = dir.0.join("nested").join("config.toml");
+        let path = dir.path().join("nested").join("config.toml");
         assert_eq!(Config::load_or_create(&path).unwrap(), Config::default());
         assert_eq!(Config::load(&path).unwrap(), Config::default());
         std::fs::write(&path, "[breaks]\ninterval_min = 60\n").unwrap();

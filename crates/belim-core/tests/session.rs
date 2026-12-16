@@ -159,7 +159,7 @@ fn starting_a_break_while_a_reminder_is_due_clears_it() {
     let (mut t, clock) = setup();
     feed(&mut t, &clock, 45.0 * MIN, true);
     assert!(t.break_due());
-    t.start_break();
+    t.start_break(clock.now());
     assert!(!t.break_due());
     assert_eq!(t.due_in_s(clock.now()), None);
     assert_eq!(t.sitting_s(clock.now()), 0.0);
@@ -175,7 +175,7 @@ fn starting_a_break_while_frozen_counts_sitting_from_the_resume() {
     let (mut t, clock) = setup();
     feed(&mut t, &clock, 20.0 * MIN, true);
     frozen(&mut t, &clock, 10.0 * MIN);
-    t.start_break();
+    t.start_break(clock.now());
     assert!(t.update(clock.now(), true).is_none());
     assert_eq!(t.sitting_s(clock.now()), 0.0);
     assert!(close(due_in(&t, &clock), 45.0 * MIN));
@@ -184,7 +184,7 @@ fn starting_a_break_while_frozen_counts_sitting_from_the_resume() {
 #[test]
 fn starting_a_break_with_nobody_sitting_is_harmless() {
     let (mut t, clock) = setup();
-    t.start_break();
+    t.start_break(clock.now());
     assert!(!t.break_due());
     assert_eq!(t.due_in_s(clock.now()), None);
     assert!(feed(&mut t, &clock, 10.0, false).is_empty());

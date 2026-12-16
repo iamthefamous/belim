@@ -13,6 +13,7 @@ use crate::{platform, sound};
 use anyhow::{Context as _, Result, anyhow};
 use belim_core::APP_NAME;
 use belim_core::classifier::Sensitivity;
+use belim_core::exercises::StretchProgress;
 use belim_core::features::MIN_VISIBILITY;
 use belim_core::types::{Pose, SKELETON};
 use egui::{Color32, Rect, pos2, vec2};
@@ -543,7 +544,8 @@ fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut V
     footer(ui, view, state);
 }
 
-/// Break reminders: on or off, how often, and the break actions.
+/// Break reminders: on or off, how often, and the break actions or the guided stretch in
+/// progress.
 fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
     let saved = view.cfg.breaks.interval_min;
     if state.break_seen != Some(saved) {
@@ -562,6 +564,9 @@ fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec
         actions.push(Action::BreakInterval(if on { restored } else { 0 }));
     }
     if saved == 0 {
+        if let Some(p) = &view.status.stretch {
+            stretch_progress(ui, p, actions);
+        }
         return;
     }
 
@@ -599,15 +604,41 @@ fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec
         None => "The countdown starts when you sit down.".to_string(),
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    if let Some(p) = &view.status.stretch {
+        return stretch_progress(ui, p, actions);
+    }
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Take a break now").clicked() {
             actions.push(Action::TakeBreak);
+        }
+        if view.cfg.breaks.guided_stretch && ui.button("Start guided stretch").clicked() {
+            actions.push(Action::StartStretch);
         }
         if view.status.break_due {
             let snooze = format!("Snooze {} min", view.cfg.breaks.snooze_min);
             if ui.button(snooze).clicked() {
                 actions.push(Action::SnoozeBreak);
             }
+        }
+    });
+}
+
+/// The exercise in progress, what to do, how far along it is, and Skip and Stop.
+fn stretch_progress(ui: &mut egui::Ui, p: &StretchProgress, actions: &mut Vec<Action>) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.strong(p.exercise.name());
+        ui.weak(format!("Step {} of {}", p.index + 1, p.total));
+    });
+    ui.label(p.exercise.instruction());
+    let done = p.reps as f32 / p.target.max(1) as f32;
+    ui.add(egui::ProgressBar::new(done).text(format!("{} of {}", p.reps, p.target)));
+    ui.horizontal(|ui| {
+        if ui.button("Skip").clicked() {
+            actions.push(Action::SkipExercise);
+        }
+        if ui.button("Stop").clicked() {
+            actions.push(Action::StopStretch);
         }
     });
 }
@@ -1067,5 +1098,76 @@ mod tests {
         s.actions.clear();
         s.click(&cfg, &status, "Take a break now");
         assert_eq!(s.actions, [Action::TakeBreak]);
+    }
+
+    #[test]
+    fn start_guided_stretch_sits_next_to_take_a_break_and_asks_for_a_stretch() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Take a break now"));
+        s.click(&cfg, &status, "Start guided stretch");
+        assert_eq!(s.actions, [Action::StartStretch]);
+    }
+
+    #[test]
+    fn with_guided_stretches_off_in_the_config_none_is_offered() {
+        let (mut s, mut cfg, status) = Section::new(45, false);
+        cfg.breaks.guided_stretch = false;
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Take a break now"));
+        assert!(!s.has("Start guided stretch"));
+    }
+
+    fn stretching(status: Status) -> Status {
+        Status {
+            stretch: Some(StretchProgress {
+                exercise: belim_core::exercises::Exercise::NeckTurns,
+                reps: 2,
+                target: 6,
+                index: 1,
+                total: 4,
+            }),
+            ..status
+        }
+    }
+
+    #[test]
+    fn a_running_stretch_shows_its_exercise_and_progress_instead_of_the_break_buttons() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        let status = stretching(status);
+        s.draw(&cfg, &status, vec![]);
+        for text in [
+            "Neck turns",
+            "Step 2 of 4",
+            "2 of 6",
+            "Turn your head slowly to one side, then to the other, 3 times each side.",
+            "Skip",
+            "Stop",
+        ] {
+            assert!(s.has(text), "{text:?} missing in {:?}", s.text);
+        }
+        assert!(!s.has("Start guided stretch"));
+        assert!(!s.has("Take a break now"));
+    }
+
+    #[test]
+    fn skip_and_stop_ask_for_the_next_exercise_or_the_end_of_the_stretch() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        let status = stretching(status);
+        s.draw(&cfg, &status, vec![]);
+        s.click(&cfg, &status, "Skip");
+        assert_eq!(s.actions, [Action::SkipExercise]);
+        s.actions.clear();
+        s.click(&cfg, &status, "Stop");
+        assert_eq!(s.actions, [Action::StopStretch]);
+    }
+
+    #[test]
+    fn a_stretch_started_from_the_tray_shows_with_reminders_off() {
+        let (mut s, cfg, status) = Section::new(0, false);
+        s.draw(&cfg, &stretching(status), vec![]);
+        assert!(s.has("Neck turns"));
+        assert!(s.has("Stop"));
+        assert!(!s.has("After sitting for"));
     }
 }

@@ -6,6 +6,8 @@ mod config;
 mod notify;
 mod platform;
 mod sound;
+#[cfg(test)]
+mod testing;
 mod tray;
 mod window;
 mod worker;
@@ -51,6 +53,8 @@ pub enum Action {
     Resume,
     TakeBreak,
     StartStretch,
+    SkipExercise,
+    StopStretch,
     SnoozeBreak,
     Sensitivity(Sensitivity),
     BreakInterval(u32),
@@ -184,6 +188,8 @@ impl App {
             Action::Resume => self.send(Command::Resume),
             Action::TakeBreak => self.send(Command::TakeBreak),
             Action::StartStretch => self.send(Command::StartStretch),
+            Action::SkipExercise => self.send(Command::SkipExercise),
+            Action::StopStretch => self.send(Command::StopStretch),
             Action::SnoozeBreak => self.send(Command::SnoozeBreak),
             Action::Sensitivity(s) => {
                 self.cfg.posture.sensitivity = s;
@@ -315,6 +321,11 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Worker(WorkerEvent::Frame) => self.redraw_window(),
             UserEvent::Worker(WorkerEvent::Processed(_)) => {}
+            UserEvent::Worker(WorkerEvent::StretchRep) => {
+                if self.cfg.app.notifications {
+                    sound::play(&self.dirs.sounds_dir(), sound::CHIME);
+                }
+            }
             UserEvent::Repaint(delay) if delay.is_zero() => self.redraw_window(),
             UserEvent::Repaint(delay) => {
                 if let Some(at) = Instant::now().checked_add(delay)

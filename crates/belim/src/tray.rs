@@ -23,6 +23,10 @@ pub struct Tray {
     pause_60: MenuItem,
     resume: MenuItem,
     snooze: MenuItem,
+    /// "Start guided stretch", or "Stop guided stretch" while one runs. Absent when guided
+    /// stretches are turned off in the config.
+    stretch: Option<MenuItem>,
+    stretching: bool,
     sensitivity: Vec<(Sensitivity, CheckMenuItem)>,
     interval_menu: Submenu,
     /// "Off" (0) and the presets.
@@ -56,7 +60,10 @@ impl Tray {
         let pause_60 = item("Pause 1 h", Action::Pause(Duration::from_secs(60 * 60)));
         let resume = item("Resume", Action::Resume);
         let take_break = item("Take a break now", Action::TakeBreak);
-        let stretch = item("Start guided stretch", Action::StartStretch);
+        let stretch = cfg
+            .breaks
+            .guided_stretch
+            .then(|| MenuItem::new(stretch_item(false).0, true, None));
         let snooze = item(
             &format!("Snooze break {} min", cfg.breaks.snooze_min),
             Action::SnoozeBreak,
@@ -105,7 +112,11 @@ impl Tray {
             &resume,
             &sep(),
             &take_break,
-            &stretch,
+        ])?;
+        if let Some(stretch) = &stretch {
+            menu.append(stretch)?;
+        }
+        menu.append_items(&[
             &snooze,
             &sep(),
             &sens_menu,
@@ -134,6 +145,8 @@ impl Tray {
             pause_60,
             resume,
             snooze,
+            stretch,
+            stretching: false,
             sensitivity,
             interval_menu,
             intervals,
@@ -148,6 +161,9 @@ impl Tray {
     }
 
     pub fn action(&self, id: &MenuId) -> Option<Action> {
+        if self.stretch.as_ref().is_some_and(|s| s.id() == id) {
+            return Some(stretch_item(self.stretching).1);
+        }
         self.actions
             .iter()
             .find(|(i, _)| i == id)
@@ -175,6 +191,13 @@ impl Tray {
         self.pause_60.set_enabled(!paused);
         self.resume.set_enabled(paused);
         self.snooze.set_enabled(s.break_due);
+        let stretching = s.stretch.is_some();
+        if stretching != self.stretching {
+            if let Some(item) = &self.stretch {
+                item.set_text(stretch_item(stretching).0);
+            }
+            self.stretching = stretching;
+        }
     }
 
     pub fn set_sensitivity(&self, s: Sensitivity) {
@@ -206,6 +229,15 @@ impl Tray {
 
     pub fn set_start_at_login(&self, on: bool) {
         self.start_at_login.set_checked(on);
+    }
+}
+
+/// Label and action of the guided stretch item.
+fn stretch_item(stretching: bool) -> (&'static str, Action) {
+    if stretching {
+        ("Stop guided stretch", Action::StopStretch)
+    } else {
+        ("Start guided stretch", Action::StartStretch)
     }
 }
 
@@ -264,6 +296,18 @@ mod tests {
         }
         assert_eq!(custom_interval(50), Some(50));
         assert_eq!(custom_interval(45), None);
+    }
+
+    #[test]
+    fn the_stretch_item_starts_a_stretch_or_stops_the_one_running() {
+        assert_eq!(
+            stretch_item(false),
+            ("Start guided stretch", Action::StartStretch)
+        );
+        assert_eq!(
+            stretch_item(true),
+            ("Stop guided stretch", Action::StopStretch)
+        );
     }
 
     #[test]

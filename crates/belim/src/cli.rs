@@ -55,10 +55,30 @@ pub fn run(command: Command) -> Result<()> {
     }
 }
 
-fn read_frame(file: &Path) -> Result<RgbFrame> {
-    let img = image::open(file)
-        .with_context(|| format!("reading {}", file.display()))?
-        .to_rgb8();
+/// Largest picture side that is decoded, pixels.
+const MAX_IMAGE_SIDE: u32 = 8192;
+/// Most memory one picture may take while it is decoded. Without a cap, a small crafted file
+/// can claim gigabytes.
+const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
+
+/// Decode a picture file, refusing one larger than [`MAX_IMAGE_SIDE`] or [`MAX_IMAGE_ALLOC`]
+/// before its pixels are allocated.
+pub fn open_image(file: &Path) -> Result<image::DynamicImage> {
+    let decode = || -> Result<image::DynamicImage> {
+        let mut reader = image::ImageReader::open(file)?.with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_IMAGE_SIDE);
+        limits.max_image_height = Some(MAX_IMAGE_SIDE);
+        limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+        reader.limits(limits);
+        Ok(reader.decode()?)
+    };
+    decode().with_context(|| format!("reading {}", file.display()))
+}
+
+/// A picture file as an RGB frame, decoded by [`open_image`].
+pub fn read_frame(file: &Path) -> Result<RgbFrame> {
+    let img = open_image(file)?.into_rgb8();
     let (w, h) = (img.width() as usize, img.height() as usize);
     Ok(RgbFrame::from_rgb(w, h, img.into_raw()))
 }
@@ -508,7 +528,7 @@ fn watch(index: Option<u32>, print: bool) -> Result<()> {
                 frames += 1;
                 latest = Some(report);
             }
-            Ok(WorkerEvent::Cameras(_) | WorkerEvent::Frame) => {}
+            Ok(WorkerEvent::Cameras(_) | WorkerEvent::Frame | WorkerEvent::StretchRep) => {}
             Err(RecvTimeoutError::Timeout) => {
                 if print {
                     let line = match &latest {
@@ -534,6 +554,7 @@ fn watch(index: Option<u32>, print: bool) -> Result<()> {
 mod tests {
     use super::*;
     use crate::Cli;
+    use crate::testing::TempDir;
     use belim_core::temporal::PostureState;
     use belim_core::types::lm;
     use clap::Parser;
@@ -651,8 +672,8 @@ mod tests {
     fn a_file_that_is_not_there_or_not_a_picture_is_an_error_naming_it() {
         let err = read_frame(Path::new("/nonexistent/frame.png")).unwrap_err();
         assert!(format!("{err:#}").contains("/nonexistent/frame.png"));
-        let dir = std::env::temp_dir().join(format!("belim-cli-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = TempDir::new("cli-read");
+        let dir = tmp.path();
         let text = dir.join("notes.png");
         std::fs::write(&text, "this is not a picture").unwrap();
         let err = read_frame(&text).unwrap_err();
@@ -665,7 +686,72 @@ mod tests {
         assert_eq!((frame.width, frame.height), (3, 2));
         assert_eq!(frame.data.len(), 3 * 2 * 3);
         assert_eq!(frame.data[..3], [9, 8, 7]);
-        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn refused_by_the_limits(err: &anyhow::Error) -> bool {
+        matches!(
+            err.downcast_ref::<image::ImageError>(),
+            Some(image::ImageError::Limits(_))
+        )
+    }
+
+    #[test]
+    fn a_picture_wider_or_taller_than_the_limit_is_refused() {
+        let tmp = TempDir::new("cli-sides");
+        for (name, width, height, ok) in [
+            ("widest.png", MAX_IMAGE_SIDE, 1, true),
+            ("too-wide.png", MAX_IMAGE_SIDE + 1, 1, false),
+            ("too-tall.png", 1, MAX_IMAGE_SIDE + 1, false),
+        ] {
+            let path = tmp.path().join(name);
+            image::GrayImage::new(width, height).save(&path).unwrap();
+            match read_frame(&path) {
+                Ok(frame) => assert!(ok && frame.width == width as usize, "{name}"),
+                Err(err) => {
+                    assert!(!ok && refused_by_the_limits(&err), "{name}: {err:#}");
+                    assert!(format!("{err:#}").contains(name), "{err:#}");
+                }
+            }
+        }
+    }
+
+    /// A PNG that only claims to be `width` x `height` 16-bit RGBA: a valid header and no
+    /// pixel data.
+    fn png_claiming(width: u32, height: u32) -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320 * (crc & 1));
+                }
+            }
+            !crc
+        }
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = png.len();
+            png.extend_from_slice(kind);
+            png.extend_from_slice(data);
+            let crc = crc32(&png[start..]);
+            png.extend_from_slice(&crc.to_be_bytes());
+        };
+        let mut header = [width.to_be_bytes(), height.to_be_bytes()].concat();
+        header.extend_from_slice(&[16, 6, 0, 0, 0]);
+        chunk(b"IHDR", &header);
+        chunk(b"IDAT", &[]);
+        chunk(b"IEND", &[]);
+        png
+    }
+
+    #[test]
+    fn a_small_file_claiming_a_huge_picture_is_refused_before_it_is_allocated() {
+        let tmp = TempDir::new("cli-claims");
+        let path = tmp.path().join("claims-512-mb.png");
+        std::fs::write(&path, png_claiming(8000, 8000)).unwrap();
+        let err = read_frame(&path).unwrap_err();
+        assert!(refused_by_the_limits(&err), "{err:#}");
     }
 
     #[test]

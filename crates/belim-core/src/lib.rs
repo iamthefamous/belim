@@ -8,6 +8,7 @@ pub mod calibration;
 pub mod classifier;
 pub mod clock;
 pub mod detector;
+pub mod exercises;
 pub mod features;
 pub mod imgproc;
 pub mod inference;

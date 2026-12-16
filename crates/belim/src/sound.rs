@@ -277,12 +277,12 @@ mod tests {
 
     #[test]
     fn lists_only_sound_files() {
-        let dir = std::env::temp_dir().join(format!("belim-sounds-{}", std::process::id()));
-        install_builtin(&dir).unwrap();
+        let tmp = crate::testing::TempDir::new("sounds");
+        let dir = tmp.path();
+        install_builtin(dir).unwrap();
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         std::fs::write(dir.join("meme.MP3"), "x").unwrap();
-        let names = list(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let names = list(dir);
         assert_eq!(
             names,
             [

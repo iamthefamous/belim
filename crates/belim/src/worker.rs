@@ -6,6 +6,7 @@ use anyhow::Result;
 use belim_core::calibration::{Baseline, Calibrator, DriftMonitor};
 use belim_core::classifier::{Label, Opinion, RuleClassifier, Sensitivity, combine};
 use belim_core::clock::{Clock, SystemClock};
+use belim_core::exercises::{Exercise, GuidedStretch, Observation, StretchEvent, StretchProgress};
 use belim_core::features::{self, Features, FrameMode};
 use belim_core::pipeline::{Pipeline, PipelineConfig};
 use belim_core::session::{SessionEvent, SittingTimer};
@@ -40,6 +41,9 @@ const FRAME_SLACK_S: f64 = 0.01;
 /// opinion. One run takes about 140 ms of one core, several times the landmark model, and
 /// posture alerts wait far longer than this anyway.
 const YOLO_INTERVAL_S: f64 = 2.0;
+/// A guided stretch that has not finished after this long ends by itself, so a forgotten one
+/// does not keep posture alerts and break reminders off. Seconds.
+const STRETCH_MAX_S: f64 = 15.0 * 60.0;
 
 const BREAK_IDEAS: [&str; 4] = [
     "Stand up and walk around for a few minutes.",
@@ -55,7 +59,11 @@ pub enum Command {
     Resume,
     Calibrate,
     TakeBreak,
+    /// Start a guided stretch. It counts as a break.
     StartStretch,
+    /// Move the guided stretch on to its next exercise.
+    SkipExercise,
+    StopStretch,
     SnoozeBreak,
     SetSensitivity(Sensitivity),
     SetBreakInterval(u32),
@@ -122,6 +130,8 @@ pub struct Status {
     pub break_in_min: Option<u32>,
     /// A break reminder has fired and the user has neither taken the break nor snoozed it.
     pub break_due: bool,
+    /// Set while a guided stretch runs.
+    pub stretch: Option<StretchProgress>,
     pub stats: Stats,
 }
 
@@ -143,6 +153,8 @@ pub enum WorkerEvent {
         body: String,
     },
     Cameras(Vec<CameraEntry>),
+    /// The guided stretch counted a repetition.
+    StretchRep,
     /// [`SharedPreview`] changed.
     Frame,
     /// Sent after every processed frame while [`Command::SetFrameReports`] is on.
@@ -325,6 +337,12 @@ struct Calibration {
     calibrator: Calibrator,
 }
 
+struct Stretch {
+    exercises: GuidedStretch,
+    /// When it ends by itself if it has not finished.
+    until: f64,
+}
+
 struct Worker<E, C> {
     cfg: Config,
     models_dir: PathBuf,
@@ -352,6 +370,7 @@ struct Worker<E, C> {
 
     baseline: Option<SavedBaseline>,
     calibration: Option<Calibration>,
+    stretch: Option<Stretch>,
     classifier: RuleClassifier,
     monitor: PostureMonitor,
     timer: SittingTimer,
@@ -404,6 +423,7 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
             next_frame_at: 0.0,
             paused_until: None,
             calibration: None,
+            stretch: None,
             drift: DriftMonitor::default(),
             drift_reported: false,
             mode: FrameMode::Uncertain,
@@ -477,6 +497,7 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                     return;
                 }
                 let collect_from = now + CALIBRATION_DELAY_S;
+                self.stretch = None;
                 self.calibration = Some(Calibration {
                     collect_from,
                     until: collect_from + CALIBRATION_COLLECT_S,
@@ -484,12 +505,23 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                 });
                 self.calibration_result = None;
             }
-            Command::TakeBreak | Command::StartStretch => {
-                self.timer.start_break();
-                self.breaks += 1;
+            Command::TakeBreak => {
+                // A guided stretch in progress already counted as this break.
+                if self.stretch.take().is_none() {
+                    self.breaks += 1;
+                }
+                self.timer.start_break(now);
                 let idea = self.next_break_idea();
                 self.notify("Break", idea);
             }
+            Command::StartStretch => self.start_stretch(now),
+            Command::SkipExercise => {
+                if let Some(s) = &mut self.stretch {
+                    s.exercises.skip();
+                    self.announce_exercise();
+                }
+            }
+            Command::StopStretch => self.stretch = None,
             Command::SnoozeBreak => self.timer.snooze(now),
             Command::SetSensitivity(s) => self.classifier.sensitivity = s,
             Command::SetBreakInterval(min) => {
@@ -510,6 +542,59 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                 }
             }
             Command::SetFrameReports(on) => self.frame_reports = on,
+        }
+    }
+
+    fn start_stretch(&mut self, now: f64) {
+        if self.stretch.is_some() {
+            return;
+        }
+        // A camera that is still starting is fine: its frames follow in a moment.
+        if self.paused_until.is_some() || self.problem.is_some() {
+            self.notify(
+                "The camera is off",
+                "Resume or choose a working camera, then start the guided stretch.",
+            );
+            return;
+        }
+        self.calibration = None;
+        self.timer.start_break(now);
+        self.breaks += 1;
+        // The posture monitor sits the stretch out, so a bad-posture episode from before it must
+        // not carry on after it.
+        self.monitor.reset();
+        self.stretch = Some(Stretch {
+            exercises: GuidedStretch::new(self.baseline.as_ref().map(|b| &b.baseline)),
+            until: now + STRETCH_MAX_S,
+        });
+        self.announce_exercise();
+    }
+
+    /// Announce the exercise that starts now, or that the stretch is done, which ends it.
+    fn announce_exercise(&mut self) {
+        let Some(stretch) = &self.stretch else {
+            return;
+        };
+        match stretch.exercises.progress() {
+            Some(p) => {
+                let title = format!("{}: {} of {}", p.exercise.name(), p.reps, p.target);
+                let body = format!(
+                    "Step {} of {}. {}",
+                    p.index + 1,
+                    p.total,
+                    p.exercise.instruction()
+                );
+                self.notify(&title, &body);
+            }
+            None => {
+                let done = stretch.exercises.completed();
+                self.stretch = None;
+                let body = format!(
+                    "You did {done} of {} exercises. Sitting time starts again when you sit down.",
+                    Exercise::ALL.len()
+                );
+                self.notify("Guided stretch done", &body);
+            }
         }
     }
 
@@ -542,6 +627,7 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
     fn stop_camera(&mut self) {
         self.camera = None;
         self.calibration = None;
+        self.stretch = None;
         self.mode = FrameMode::Uncertain;
         self.monitor.reset();
         if let Some(p) = &mut self.pipeline {
@@ -687,25 +773,15 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
         if self.preview_on {
             self.set_preview(Some((&self.frame, pose.as_ref(), score)));
         }
-        if let Some(alert) = self.monitor.update(now, label) {
-            self.alerts += 1;
-            self.notify_as(Alert::Posture, "Posture check", alert.message());
+        let gap = self.last_processed.replace(now).map_or(0.0, |t| now - t);
+        // Exercises are not slouching, and the stretch is the break, so while it runs frames
+        // only count repetitions.
+        if self.stretch.is_some() {
+            self.follow_stretch(now, pose.as_ref(), features.as_ref());
+        } else {
+            self.follow_sitting(now, gap, label, pose.is_some(), features.as_ref());
         }
         let state = self.monitor.state();
-        let gap = self.last_processed.replace(now).map_or(0.0, |t| now - t);
-        if gap <= MAX_WATCHED_GAP_S {
-            match state {
-                PostureState::Good => {
-                    self.watched_s += gap;
-                    self.good_s += gap;
-                }
-                PostureState::BadPending | PostureState::Alerting => self.watched_s += gap,
-                PostureState::Away | PostureState::Unknown => {}
-            }
-        }
-        let away = state == PostureState::Away;
-        let event = self.timer.update(now, !away);
-        self.on_session_event(event);
         if self.frame_reports {
             (self.emit)(WorkerEvent::Processed(FrameReport {
                 state,
@@ -715,7 +791,45 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                 sitting_s: self.timer.sitting_s(now),
             }));
         }
-        if let (Some(f), Some(b)) = (&features, &self.baseline)
+
+        let away = state == PostureState::Away;
+        let fps = if away && self.calibration.is_none() {
+            self.cfg.camera.fps_away
+        } else {
+            self.cfg.camera.fps_active
+        };
+        self.next_frame_at = now + 1.0 / f64::from(fps) - FRAME_SLACK_S;
+    }
+
+    /// Feed the posture monitor, the session totals, the sitting timer and the drift check.
+    fn follow_sitting(
+        &mut self,
+        now: f64,
+        gap: f64,
+        label: Label,
+        someone: bool,
+        features: Option<&Features>,
+    ) {
+        if let Some(alert) = self.monitor.update(now, label) {
+            self.alerts += 1;
+            self.notify_as(Alert::Posture, "Posture check", alert.message());
+        }
+        if gap <= MAX_WATCHED_GAP_S {
+            match self.monitor.state() {
+                PostureState::Good => {
+                    self.watched_s += gap;
+                    self.good_s += gap;
+                }
+                PostureState::BadPending | PostureState::Alerting => self.watched_s += gap,
+                PostureState::Away | PostureState::Unknown => {}
+            }
+        }
+        // The timer waits minutes before an absence counts, so it needs no Away from the
+        // monitor, which takes seconds and after a reset (as after a stretch) would count an
+        // empty chair as sitting.
+        let event = self.timer.update(now, someone);
+        self.on_session_event(event);
+        if let (Some(f), Some(b)) = (features, &self.baseline)
             && self.drift.update(now, f, &b.baseline)
             && !self.drift_reported
         {
@@ -725,13 +839,36 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                 "You or the camera seem to have moved. Sit up straight and set your good posture again.",
             );
         }
+    }
 
-        let fps = if away && self.calibration.is_none() {
-            self.cfg.camera.fps_away
-        } else {
-            self.cfg.camera.fps_active
+    /// Count the guided stretch's repetitions, announce each exercise, and end the stretch when
+    /// it is done or has run too long.
+    fn follow_stretch(&mut self, now: f64, pose: Option<&Pose>, features: Option<&Features>) {
+        let Some(stretch) = &mut self.stretch else {
+            return;
         };
-        self.next_frame_at = now + 1.0 / f64::from(fps) - FRAME_SLACK_S;
+        // The stretch is the break: its time is neither sitting nor away, and the grace for
+        // leaving after a break started by hand counts from its end.
+        self.timer.freeze(now);
+        let seen = match (pose, features) {
+            (Some(pose), Some(features)) => Observation::Person { pose, features },
+            _ => Observation::Nobody,
+        };
+        let event = stretch.exercises.update(now, seen);
+        if event.is_some() {
+            (self.emit)(WorkerEvent::StretchRep);
+        }
+        if event == Some(StretchEvent::ExerciseDone) {
+            self.announce_exercise();
+        }
+        if self.stretch.as_ref().is_some_and(|s| now >= s.until) {
+            self.stretch = None;
+            let body = format!(
+                "It was not finished after {} minutes, so posture reminders are back on.",
+                STRETCH_MAX_S / 60.0
+            );
+            self.notify("Guided stretch stopped", &body);
+        }
     }
 
     fn on_session_event(&mut self, event: Option<SessionEvent>) {
@@ -842,6 +979,17 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                 Some("Sit up straight and look at the screen"),
             );
         }
+        if let Some(p) = self.stretch.as_ref().and_then(|s| s.exercises.progress()) {
+            let headline = format!(
+                "{}: {} of {} · step {} of {}",
+                p.exercise.name(),
+                p.reps,
+                p.target,
+                p.index + 1,
+                p.total
+            );
+            return neutral("Guided stretch", headline, Some(p.exercise.instruction()));
+        }
         let Some(baseline) = &self.baseline else {
             return neutral(
                 "Not set up yet",
@@ -924,6 +1072,7 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
                 .filter(|_| self.camera.is_some())
                 .map(|s| (s / 60.0).ceil() as u32),
             break_due: self.timer.break_due(),
+            stretch: self.stretch.as_ref().and_then(|s| s.exercises.progress()),
             stats: Stats {
                 watched_min: (self.watched_s / 60.0) as u32,
                 good_min: (self.good_s / 60.0) as u32,
@@ -947,6 +1096,7 @@ impl<E: Fn(WorkerEvent), C: Clock> Worker<E, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use belim_core::clock::FakeClock;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1324,24 +1474,6 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    /// A folder in the system temp dir that is removed when dropped.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("belim-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn yolo_is_off_without_a_weight_a_model_file_or_a_readable_model() {
         let models = repo().join("models");
@@ -1349,8 +1481,8 @@ mod tests {
         assert!(load_yolo(&models, -1.0).is_none());
         assert!(load_yolo(&repo().join("no-such-models"), 0.5).is_none());
         let broken = TempDir::new("broken-yolo");
-        std::fs::write(broken.0.join(YOLO_FILE), b"not an onnx model").unwrap();
-        assert!(load_yolo(&broken.0, 0.5).is_none());
+        std::fs::write(broken.path().join(YOLO_FILE), b"not an onnx model").unwrap();
+        assert!(load_yolo(broken.path(), 0.5).is_none());
     }
 
     #[test]
@@ -1359,11 +1491,8 @@ mod tests {
     }
 
     fn person() -> RgbFrame {
-        let img = image::open(repo().join("reference/test_frame_480.png"))
+        crate::cli::read_frame(&repo().join("reference/test_frame_480.png"))
             .expect("reference frame")
-            .to_rgb8();
-        let (width, height) = (img.width() as usize, img.height() as usize);
-        RgbFrame::from_rgb(width, height, img.into_raw())
     }
 
     /// A worker that has loaded the pose models, so `process` can be called on frames.
@@ -1401,9 +1530,8 @@ mod tests {
         assert_eq!(reports(&events).len(), 1);
     }
 
-    #[test]
-    fn a_frame_like_the_saved_good_posture_scores_high() {
-        let (mut w, events) = seeing_worker();
+    /// The features of the person in `frame`, seen once without smoothing.
+    fn features_of(frame: &RgbFrame) -> Features {
         let mut once = Pipeline::load(
             &repo().join("models"),
             PipelineConfig {
@@ -1413,18 +1541,28 @@ mod tests {
         )
         .expect("pose models");
         let pose = once
-            .process(&w.frame, 0.0)
+            .process(frame, 0.0)
             .unwrap()
             .cloned()
             .expect("a person");
-        let good = features::compute(&pose, w.frame.width as f32);
+        features::compute(&pose, frame.width as f32)
+    }
+
+    fn save_good_posture<E: Fn(WorkerEvent)>(w: &mut Worker<E, FakeClock>, good: &Features) {
         w.baseline = Some(SavedBaseline {
             camera: String::new(),
             width: w.frame.width,
             height: w.frame.height,
             saved_at: 0,
-            baseline: Baseline::from_single(&good),
+            baseline: Baseline::from_single(good),
         });
+    }
+
+    #[test]
+    fn a_frame_like_the_saved_good_posture_scores_high() {
+        let (mut w, events) = seeing_worker();
+        let good = features_of(&w.frame);
+        save_good_posture(&mut w, &good);
         w.handle(Command::SetFrameReports(true));
         w.process();
         let [report] = reports(&events)[..] else {
@@ -1455,5 +1593,228 @@ mod tests {
         assert_eq!(last.label, Label::Away);
         assert_eq!(last.mode, FrameMode::Uncertain);
         assert_eq!(last.sitting_s, 0.0);
+    }
+
+    fn stretch<E: Fn(WorkerEvent)>(w: &Worker<E, FakeClock>) -> Option<StretchProgress> {
+        w.status(w.clock.now()).stretch
+    }
+
+    fn titles(events: &Events) -> Vec<String> {
+        let title = |e: &WorkerEvent| match e {
+            WorkerEvent::Notify { title, .. } => Some(title.clone()),
+            _ => None,
+        };
+        events.borrow().iter().filter_map(title).collect()
+    }
+
+    /// Process the current frame every `step` seconds for `seconds`. Steps of 5 s are far apart
+    /// for a camera, but the posture monitor still sees several frames within its window and
+    /// alert delay.
+    fn see<E: Fn(WorkerEvent)>(w: &mut Worker<E, FakeClock>, seconds: f64, step: f64) {
+        let end = w.clock.now() + seconds;
+        while w.clock.now() < end {
+            w.process();
+            w.clock.advance(step);
+        }
+    }
+
+    #[test]
+    fn starting_a_guided_stretch_counts_one_break_and_announces_the_first_exercise() {
+        let (mut w, events) = recording_worker();
+        sit_until_reminded(&mut w);
+        w.handle(Command::StartStretch);
+        w.handle(Command::StartStretch);
+        let status = w.status(w.clock.now());
+        assert_eq!(w.breaks, 1);
+        assert!(!status.break_due);
+        assert_eq!(status.sitting_min, 0);
+        assert_eq!(
+            status.stretch,
+            Some(StretchProgress {
+                exercise: Exercise::ArmRaises,
+                reps: 0,
+                target: 5,
+                index: 0,
+                total: 4,
+            })
+        );
+        assert_eq!(titles(&events)[1..], ["Arm raises: 0 of 5"]);
+    }
+
+    #[test]
+    fn skip_moves_through_the_exercises_and_skipping_the_last_finishes_the_stretch() {
+        let (mut w, events) = recording_worker();
+        w.handle(Command::StartStretch);
+        for (i, exercise) in Exercise::ALL.into_iter().enumerate() {
+            let p = stretch(&w).expect("a stretch");
+            assert_eq!((p.exercise, p.index), (exercise, i));
+            w.handle(Command::SkipExercise);
+        }
+        assert_eq!(stretch(&w), None);
+        assert_eq!(
+            titles(&events),
+            [
+                "Arm raises: 0 of 5",
+                "Neck turns: 0 of 6",
+                "Shoulder shrugs: 0 of 5",
+                "Stand up and walk: 0 of 1",
+                "Guided stretch done",
+            ]
+        );
+        w.handle(Command::SkipExercise);
+        assert_eq!(titles(&events).len(), 5);
+        assert_eq!(w.breaks, 1);
+    }
+
+    #[test]
+    fn stop_ends_the_stretch_quietly_and_another_stretch_is_another_break() {
+        let (mut w, events) = recording_worker();
+        w.handle(Command::StartStretch);
+        w.handle(Command::StopStretch);
+        assert_eq!(stretch(&w), None);
+        assert_eq!(titles(&events).len(), 1);
+        w.handle(Command::StartStretch);
+        assert!(stretch(&w).is_some());
+        assert_eq!(w.breaks, 2);
+    }
+
+    #[test]
+    fn taking_a_break_during_a_stretch_ends_it_without_counting_again() {
+        let (mut w, _) = recording_worker();
+        w.handle(Command::StartStretch);
+        w.handle(Command::TakeBreak);
+        assert_eq!(stretch(&w), None);
+        assert_eq!(w.breaks, 1);
+    }
+
+    #[test]
+    fn a_stretch_does_not_start_while_paused_or_with_the_camera_failing() {
+        let (mut w, events) = recording_worker();
+        w.handle(Command::Pause(Duration::from_secs(30 * 60)));
+        w.handle(Command::StartStretch);
+        assert_eq!(stretch(&w), None);
+        assert_eq!(titles(&events), ["The camera is off"]);
+        w.handle(Command::Resume);
+        idle(&mut w, 1.0);
+        assert!(w.problem.is_some());
+        w.handle(Command::StartStretch);
+        assert_eq!(stretch(&w), None);
+        assert_eq!(titles(&events), ["The camera is off"; 2]);
+        assert_eq!(w.breaks, 0);
+    }
+
+    #[test]
+    fn pausing_or_losing_the_camera_ends_a_running_stretch() {
+        let (mut w, _) = recording_worker();
+        w.handle(Command::StartStretch);
+        w.handle(Command::Pause(Duration::from_secs(30 * 60)));
+        assert_eq!(stretch(&w), None);
+        w.handle(Command::Resume);
+        w.handle(Command::StartStretch);
+        assert!(stretch(&w).is_some());
+        idle(&mut w, 1.0);
+        assert!(w.problem.is_some());
+        assert_eq!(stretch(&w), None);
+        assert_eq!(w.breaks, 2);
+    }
+
+    #[test]
+    fn posture_alerts_wait_while_a_stretch_runs() {
+        let (mut w, events) = seeing_worker();
+        let mut good = features_of(&w.frame);
+        // The frame now reads as the head pushed forward.
+        good.neck_ratio *= 1.5;
+        save_good_posture(&mut w, &good);
+        w.handle(Command::StartStretch);
+        see(&mut w, MIN, 5.0);
+        assert!(stretch(&w).is_some());
+        assert_eq!(notifications(&events, Alert::Posture), 0);
+        assert_eq!(w.monitor.state(), PostureState::Unknown);
+        w.handle(Command::StopStretch);
+        see(&mut w, MIN, 5.0);
+        assert_eq!(notifications(&events, Alert::Posture), 1);
+    }
+
+    #[test]
+    fn a_stretch_then_staying_away_after_its_walk_counts_one_break() {
+        let (mut w, events) = seeing_worker();
+        see(&mut w, MIN, 5.0);
+        w.handle(Command::StartStretch);
+        for _ in 0..3 {
+            w.handle(Command::SkipExercise);
+        }
+        assert_eq!(
+            stretch(&w).map(|p| p.exercise),
+            Some(Exercise::StandAndWalk)
+        );
+        w.frame = RgbFrame::new(w.frame.width, w.frame.height);
+        for _ in 0..18 {
+            w.clock.advance(20.0);
+            w.process();
+        }
+        assert_eq!(stretch(&w), None);
+        assert_eq!(titles(&events).last().unwrap(), "Guided stretch done");
+        let reps = events
+            .borrow()
+            .iter()
+            .filter(|e| **e == WorkerEvent::StretchRep)
+            .count();
+        assert_eq!(reps, 1);
+        assert_eq!(w.breaks, 1);
+        assert_eq!(w.timer.sitting_s(w.clock.now()), 0.0);
+    }
+
+    #[test]
+    fn staying_a_little_after_taking_a_break_then_leaving_counts_one_break() {
+        let mut w = worker();
+        watch(&mut w, 20.0 * MIN, true);
+        w.handle(Command::TakeBreak);
+        watch(&mut w, 20.0, true);
+        watch(&mut w, 3.0 * MIN + 30.0, false);
+        watch(&mut w, MIN, true);
+        assert_eq!(w.breaks, 1);
+    }
+
+    #[test]
+    fn sitting_on_after_taking_a_break_then_leaving_counts_a_new_break() {
+        let mut w = worker();
+        w.handle(Command::TakeBreak);
+        watch(&mut w, 40.0 * MIN, true);
+        watch(&mut w, 3.0 * MIN + 30.0, false);
+        assert_eq!(w.breaks, 2);
+    }
+
+    #[test]
+    fn coming_back_briefly_after_a_long_stretch_then_leaving_counts_one_break() {
+        let (mut w, _) = seeing_worker();
+        let person = w.frame.clone();
+        let empty = RgbFrame::new(person.width, person.height);
+        see(&mut w, MIN, 20.0);
+        w.handle(Command::StartStretch);
+        // Longer than the grace for leaving after a break, before the walk even starts.
+        see(&mut w, 6.0 * MIN, MIN);
+        for _ in 0..3 {
+            w.handle(Command::SkipExercise);
+        }
+        w.frame = empty.clone();
+        see(&mut w, 1.5 * MIN, 20.0);
+        assert_eq!(stretch(&w), None);
+        w.frame = person;
+        see(&mut w, 40.0, 20.0);
+        w.frame = empty;
+        see(&mut w, 4.0 * MIN, 20.0);
+        assert_eq!(w.breaks, 1);
+    }
+
+    #[test]
+    fn a_stretch_left_running_ends_by_itself() {
+        let (mut w, events) = seeing_worker();
+        w.handle(Command::StartStretch);
+        w.process();
+        w.clock.advance(STRETCH_MAX_S);
+        w.process();
+        assert_eq!(stretch(&w), None);
+        assert_eq!(titles(&events).last().unwrap(), "Guided stretch stopped");
+        assert_eq!(w.breaks, 1);
     }
 }

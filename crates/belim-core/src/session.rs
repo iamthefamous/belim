@@ -1,5 +1,12 @@
 //! Continuous sitting timer and break reminders.
 
+/// An absence that starts this soon after a break started by hand (or a guided stretch) is that
+/// break, not a second one, seconds. It leaves time to finish a sentence, save the work and get
+/// up. It is fixed rather than derived from `away_reset_s`, which may be set to 2 hours and has
+/// nothing to do with how long getting up takes. Someone who sits on for longer and then leaves
+/// takes a new break.
+pub const MANUAL_BREAK_GRACE_S: f64 = 5.0 * 60.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BreakConfig {
     /// Remind after this much continuous sitting, seconds.
@@ -38,6 +45,9 @@ pub struct SittingTimer {
     due: bool,
     /// While frozen, time stands still: it counts as neither sitting nor away.
     frozen_since: Option<f64>,
+    /// When the last break started by hand began, until an absence long enough to be a break
+    /// has followed it.
+    manual_break: Option<f64>,
 }
 
 impl SittingTimer {
@@ -49,6 +59,7 @@ impl SittingTimer {
             next_reminder: None,
             due: false,
             frozen_since: None,
+            manual_break: None,
         }
     }
 
@@ -102,17 +113,19 @@ impl SittingTimer {
         }
     }
 
-    /// The user started a break by hand (or a guided stretch). Sitting starts again when they
-    /// are next seen, and walking away now does not count as a second break.
-    pub fn start_break(&mut self) {
+    /// The user started a break by hand (or a guided stretch) at `now`. Sitting starts again
+    /// when they are next seen, and an absence that starts within [`MANUAL_BREAK_GRACE_S`] is
+    /// this break, not a second one.
+    pub fn start_break(&mut self, now: f64) {
         self.sitting_since = None;
         self.away_since = None;
         self.next_reminder = None;
         self.due = false;
+        self.manual_break = Some(self.clock(now));
     }
 
-    /// Stop time while nobody can be watched (paused, or no camera). Lasts until the next
-    /// [`SittingTimer::update`].
+    /// Stop time while it should count as neither sitting nor away: paused, no camera, or a
+    /// guided stretch. Lasts until the next [`SittingTimer::update`].
     pub fn freeze(&mut self, now: f64) {
         self.frozen_since.get_or_insert(now);
     }
@@ -127,6 +140,7 @@ impl SittingTimer {
             &mut self.sitting_since,
             &mut self.away_since,
             &mut self.next_reminder,
+            &mut self.manual_break,
         ]
         .into_iter()
         .flatten()
@@ -144,6 +158,10 @@ impl SittingTimer {
                 self.sitting_since = None;
                 self.next_reminder = None;
                 self.due = false;
+                let manual = self.manual_break.take();
+                if manual.is_some_and(|started| since - started < MANUAL_BREAK_GRACE_S) {
+                    return None;
+                }
                 return Some(SessionEvent::BreakTaken {
                     started: since,
                     length_s: now - since,
@@ -292,7 +310,7 @@ mod tests {
     fn taking_a_break_then_walking_away_counts_once() {
         let (mut t, clock) = setup();
         feed(&mut t, &clock, 20.0 * MIN, true);
-        t.start_break();
+        t.start_break(clock.now());
         assert_eq!(t.sitting_s(clock.now()), 0.0);
         assert!(!t.break_due());
         let events = feed(&mut t, &clock, 5.0 * MIN, false);
@@ -302,10 +320,64 @@ mod tests {
     }
 
     #[test]
+    fn staying_in_view_a_little_after_taking_a_break_then_leaving_counts_once() {
+        let (mut t, clock) = setup();
+        feed(&mut t, &clock, 20.0 * MIN, true);
+        t.start_break(clock.now());
+        feed(&mut t, &clock, 20.0, true);
+        let events = feed(&mut t, &clock, 3.0 * MIN + 30.0, false);
+        assert_eq!(breaks_taken(&events), 0, "the break was already counted");
+        assert_eq!(t.sitting_s(clock.now()), 0.0);
+        feed(&mut t, &clock, MIN, true);
+        assert!(close(t.sitting_s(clock.now()), MIN));
+    }
+
+    #[test]
+    fn sitting_on_after_taking_a_break_then_leaving_is_a_new_break() {
+        let (mut t, clock) = setup();
+        t.start_break(clock.now());
+        feed(&mut t, &clock, 40.0 * MIN, true);
+        let events = feed(&mut t, &clock, 3.0 * MIN + 30.0, false);
+        assert_eq!(breaks_taken(&events), 1);
+    }
+
+    #[test]
+    fn only_an_absence_starting_within_the_grace_is_the_manual_break() {
+        for (stayed_s, breaks) in [(MANUAL_BREAK_GRACE_S - 1.0, 0), (MANUAL_BREAK_GRACE_S, 1)] {
+            let (mut t, clock) = setup();
+            t.start_break(clock.now());
+            feed(&mut t, &clock, stayed_s, true);
+            let events = feed(&mut t, &clock, 3.0 * MIN, false);
+            assert_eq!(breaks_taken(&events), breaks, "left after {stayed_s} s");
+        }
+    }
+
+    #[test]
+    fn a_manual_break_covers_only_the_first_absence_after_it() {
+        let (mut t, clock) = setup();
+        t.start_break(clock.now());
+        feed(&mut t, &clock, 10.0, true);
+        assert_eq!(breaks_taken(&feed(&mut t, &clock, 3.0 * MIN, false)), 0);
+        feed(&mut t, &clock, 30.0, true);
+        assert_eq!(breaks_taken(&feed(&mut t, &clock, 3.0 * MIN, false)), 1);
+    }
+
+    #[test]
+    fn time_frozen_after_a_manual_break_does_not_use_up_its_grace() {
+        let (mut t, clock) = setup();
+        feed(&mut t, &clock, 20.0 * MIN, true);
+        t.start_break(clock.now());
+        frozen(&mut t, &clock, 10.0 * MIN);
+        feed(&mut t, &clock, MIN, true);
+        let events = feed(&mut t, &clock, 3.0 * MIN + 30.0, false);
+        assert_eq!(breaks_taken(&events), 0);
+    }
+
+    #[test]
     fn taking_a_break_without_leaving_restarts_the_timer() {
         let (mut t, clock) = setup();
         feed(&mut t, &clock, 44.0 * MIN, true);
-        t.start_break();
+        t.start_break(clock.now());
         assert!(feed(&mut t, &clock, 44.0 * MIN, true).is_empty());
         assert_eq!(feed(&mut t, &clock, 2.0 * MIN, true).len(), 1);
     }
