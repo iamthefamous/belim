@@ -154,20 +154,20 @@ impl SittingTimer {
         self.thaw(now);
         if !present {
             let since = *self.away_since.get_or_insert(now);
-            if self.sitting_since.is_some() && now - since >= self.cfg.away_reset_s {
-                self.sitting_since = None;
-                self.next_reminder = None;
-                self.due = false;
-                let manual = self.manual_break.take();
-                if manual.is_some_and(|started| since - started < MANUAL_BREAK_GRACE_S) {
-                    return None;
-                }
-                return Some(SessionEvent::BreakTaken {
-                    started: since,
-                    length_s: now - since,
-                });
+            if now - since < self.cfg.away_reset_s {
+                return None;
             }
-            return None;
+            let manual = self.manual_break.take();
+            self.sitting_since.take()?;
+            self.next_reminder = None;
+            self.due = false;
+            if manual.is_some_and(|started| since - started < MANUAL_BREAK_GRACE_S) {
+                return None;
+            }
+            return Some(SessionEvent::BreakTaken {
+                started: since,
+                length_s: now - since,
+            });
         }
         self.away_since = None;
         let start = *self.sitting_since.get_or_insert(now);
@@ -360,6 +360,15 @@ mod tests {
         assert_eq!(breaks_taken(&feed(&mut t, &clock, 3.0 * MIN, false)), 0);
         feed(&mut t, &clock, 30.0, true);
         assert_eq!(breaks_taken(&feed(&mut t, &clock, 3.0 * MIN, false)), 1);
+    }
+
+    #[test]
+    fn a_manual_break_spent_away_does_not_swallow_the_next_break() {
+        let (mut t, clock) = setup();
+        t.start_break(clock.now());
+        assert_eq!(breaks_taken(&feed(&mut t, &clock, 4.0 * MIN, false)), 0);
+        feed(&mut t, &clock, 30.0, true);
+        assert_eq!(breaks_taken(&feed(&mut t, &clock, 10.0 * MIN, false)), 1);
     }
 
     #[test]
