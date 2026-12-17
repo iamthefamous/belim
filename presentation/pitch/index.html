@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Belim: posture coaching with the webcam you already have</title>
+<link rel="stylesheet" href="style.css">
+<script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+<main class="deck">
+
+<section class="slide dark title-slide" aria-label="Belim">
+  <div class="split">
+    <div class="head">
+      <p class="eyebrow">Computer vision · Final project</p>
+      <h1 class="brand"><span class="logo" aria-hidden="true"></span>Belim</h1>
+      <p class="tagline">Better posture with the webcam<br>you already have.</p>
+      <p class="lead">A private desktop app that notices slouching before your neck does. It runs on BlazePose landmarks, your own saved posture, and a YOLO model we trained ourselves.</p>
+      <div class="pills" style="margin-top: 1em">
+        <span class="pill">Rust</span>
+        <span class="pill">BlazePose</span>
+        <span class="pill">YOLO11n</span>
+        <span class="pill">CPU only</span>
+        <span class="pill">Offline</span>
+      </div>
+      <p class="muted" style="margin-top: 1.2em; font-weight: 650">Asylbek Zhunusov · Emir Sakiev</p>
+    </div>
+    <figure>
+      <img class="frame" src="../assets/hero_prediction.jpg" alt="Webcam photo of a person in a hoodie leaning toward the camera, with a box labelled forward_head 0.75">
+      <figcaption>Our YOLO on a test photo it never saw: <b>forward head, 0.75</b>.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="slide" aria-label="The problem">
+  <div class="head">
+    <p class="eyebrow">The problem</p>
+    <h2>Posture drifts slowly. You notice only when it hurts.</h2>
+  </div>
+  <div class="grid-3 grow" style="align-content: center">
+    <div class="card big">
+      <span class="num">01</span>
+      <h3>Hours at a laptop</h3>
+      <p>Head forward, slouching and looking down at a phone strain the neck a little at a time, all day.</p>
+    </div>
+    <div class="card big">
+      <span class="num">02</span>
+      <h3>You can't see yourself</h3>
+      <p>While you focus on the work, nobody tells you that your head has crept toward the screen.</p>
+    </div>
+    <div class="card big">
+      <span class="num">03</span>
+      <h3>Today's fixes add friction</h3>
+      <p>Wearables have to be bought, worn and charged. Cloud apps send your camera picture to a server.</p>
+    </div>
+  </div>
+  <div class="card tint">
+    <h3>Who it's for</h3>
+    <p style="color: var(--text)">Students, developers, remote workers: anyone who sits at a laptop for hours and already has a webcam on top of it.</p>
+  </div>
+</section>
+
+<section class="slide" aria-label="The solution">
+  <div class="head">
+    <p class="eyebrow">The solution</p>
+    <h2>Belim: a posture coach that lives in your system tray</h2>
+  </div>
+  <div class="split wide-left grow center">
+    <div class="grid-2">
+      <div class="card">
+        <h3>Personal</h3>
+        <p>Compares you with <b>your own</b> saved posture, not with an average body.</p>
+      </div>
+      <div class="card">
+        <h3>Calm</h3>
+        <p>Speaks up only after about 45 s of mostly bad posture, and at most once every 10 minutes.</p>
+      </div>
+      <div class="card">
+        <h3>Private</h3>
+        <p>No network code at all. Camera frames never leave memory.</p>
+      </div>
+      <div class="card">
+        <h3>Light</h3>
+        <p>Native Rust, CPU only. Windows, macOS and Linux.</p>
+      </div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 1em">
+      <div class="toast" role="img" aria-label="Notification: Posture check. Your head has been forward for a while. Sit back and lift your chest.">
+        <span class="icon"></span>
+        <span class="toast-app">Belim · now</span>
+        <b>Posture check</b>
+        <p>Your head has been forward for a while. Sit back and lift your chest.</p>
+      </div>
+      <div class="toast" role="img" aria-label="Notification: Time for a 3-minute break. You have been sitting for 45 min. Stand up and walk around for a few minutes.">
+        <span class="icon"></span>
+        <span class="toast-app">Belim · 45 min later</span>
+        <b>Time for a 3-minute break</b>
+        <p>You have been sitting for 45 min. Stand up and walk around for a few minutes.</p>
+      </div>
+      <p class="small muted">Real notification texts from the app. Belim is a posture reminder, not a medical device.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" aria-label="The app">
+  <div class="head">
+    <p class="eyebrow">The app</p>
+    <h2>One window: you, your posture, your breaks</h2>
+  </div>
+  <div class="app-layout grow">
+    <div class="app" role="img" aria-label="The Belim window. Left: settings for camera, posture, alert sensitivity and breaks. Right: the banner Head too far forward, the mirrored camera picture with the body outline and a red frame, and the badge Posture score 0, rules plus YOLO.">
+      <div class="app-title">Belim</div>
+      <div class="app-body">
+        <div class="app-panel">
+          <div class="app-head"><span class="logo"></span><div><b>Belim</b>Posture and break reminders</div></div>
+          <div class="app-section">Camera</div>
+          <div class="app-row"><span class="app-button">HP HD Camera ⏷</span><span class="app-button">Refresh</span></div>
+          <div class="app-check">Show body outline</div>
+          <div class="app-section">Posture</div>
+          <div class="app-row"><span class="app-button">Set my good posture again</span><span class="app-button">Pause</span></div>
+          <div class="app-section">Alert sensitivity <span class="mark">4</span></div>
+          <div class="app-row"><span class="app-option">Low</span><span class="app-option">Medium</span><span class="app-option on">High</span></div>
+          <div class="app-weak">Small slouches count too. Most alerts.</div>
+          <div class="app-section">Breaks</div>
+          <div class="app-check">Remind me to take breaks</div>
+          <div>After sitting for</div>
+          <div class="app-row"><span class="app-option">30 min</span><span class="app-option on">45 min</span><span class="app-option">1 h</span><span class="app-option">1 h 30 min</span></div>
+          <div class="app-weak">Next break in 13 min.</div>
+          <div class="app-row"><span class="app-button">Take a break now</span><span class="app-button">Start guided stretch</span><span class="mark">5</span></div>
+          <div class="app-foot">
+            <div class="app-row"><span class="app-button">⚙ Settings</span></div>
+            <div class="app-weak" style="margin-top: 0.3em">A posture reminder, not a medical device.</div>
+          </div>
+        </div>
+        <div class="app-view">
+          <div class="app-banner">Head too far forward <span class="mark">1</span></div>
+          <div class="app-detail">Sitting for 32 min · next break in 13 min</div>
+          <div class="app-camera">
+            <div class="app-picture">
+              <img src="../assets/class_forward_head.jpg" alt="">
+                <svg viewBox="0 0 480 360" aria-hidden="true">
+                <line class="bone" x1="222.8" y1="137.5" x2="193.0" y2="111.7"/>
+                <line class="bone" x1="222.8" y1="137.5" x2="254.6" y2="111.3"/>
+                <line class="bone" x1="193.0" y1="111.7" x2="165.0" y2="130.8"/>
+                <line class="bone" x1="254.6" y1="111.3" x2="281.0" y2="132.0"/>
+                <line class="bone" x1="201.7" y1="173.4" x2="244.2" y2="173.3"/>
+                <line class="bone" x1="113.1" y1="283.3" x2="358.7" y2="280.0"/>
+                <line class="bone" x1="165.0" y1="130.8" x2="281.0" y2="132.0"/>
+                <circle class="joint" cx="222.8" cy="137.5" r="4"/>
+                <circle class="joint" cx="193.0" cy="111.7" r="4"/>
+                <circle class="joint" cx="254.6" cy="111.3" r="4"/>
+                <circle class="joint" cx="165.0" cy="130.8" r="4"/>
+                <circle class="joint" cx="281.0" cy="132.0" r="4"/>
+                <circle class="joint" cx="201.7" cy="173.4" r="4"/>
+                <circle class="joint" cx="244.2" cy="173.3" r="4"/>
+                <circle class="joint" cx="113.1" cy="283.3" r="4"/>
+                <circle class="joint" cx="358.7" cy="280.0" r="4"/>
+                </svg>
+              <span class="app-badge">Posture score 0 · rules + YOLO</span>
+              <span class="mark over" style="left: 1.1em; top: 3.3em">3</span>
+              <span class="mark over" style="right: 1.1em; bottom: 1.1em">2</span>
+            </div>
+          </div>
+          <div class="app-strip">This session: good posture 87% of 1 h 10 min · 1 alert · 2 breaks <span class="mark">6</span></div>
+        </div>
+      </div>
+    </div>
+    <ol class="legend clean-list" style="list-style: none; margin: 0; padding: 0">
+      <li><span class="mark">1</span><div><h3>Status in words and colour</h3><p>Green good, amber starting to slip, red time to fix it, grey unsure or away.</p></div></li>
+      <li><span class="mark">2</span><div><h3>A mirror, not a recording</h3><p>Your camera, mirrored, with the body outline in the status colour. Frames are never saved.</p></div></li>
+      <li><span class="mark">3</span><div><h3>Live posture score</h3><p>0 to 100, and which models gave it: rules, YOLO, or both.</p></div></li>
+      <li><span class="mark">4</span><div><h3>Sensitivity in plain words</h3><p>Low, Medium or High, each with one line on what it means.</p></div></li>
+      <li><span class="mark">5</span><div><h3>Breaks one click away</h3><p>Take a break now, or start the guided stretch.</p></div></li>
+      <li><span class="mark">6</span><div><h3>How the session went</h3><p>Share of good posture, alerts and breaks.</p></div></li>
+    </ol>
+  </div>
+  <p class="foot">Redrawn from Belim's window code. Picture, outline and score are Belim's real output on a test photo; times and totals are examples.</p>
+</section>
+
+<section class="slide" aria-label="Designed to stay calm">
+  <div class="head">
+    <p class="eyebrow">Design</p>
+    <h2>Designed to stay calm</h2>
+    <p class="lead">Four colours, the same in the tray icon, the window banner and the body outline.</p>
+  </div>
+  <div class="states">
+    <div class="card state">
+      <span class="tray">Good</span>
+      <span class="say">Good posture</span>
+      <p>Under 70% of the last 30 s looked bad: nothing to fix.</p>
+    </div>
+    <div class="card state pending">
+      <span class="tray">Slipping</span>
+      <span class="say">Head too far forward</span>
+      <p>A bad posture has started. Belim waits 45 s and says nothing yet.</p>
+    </div>
+    <div class="card state alert">
+      <span class="tray">Alert</span>
+      <span class="say">Head too far forward</span>
+      <p>Still bad after 45 s: one notification, then quiet for 10 minutes.</p>
+    </div>
+    <div class="card state neutral">
+      <span class="tray">Unsure or away</span>
+      <span class="say">Cannot see you clearly</span>
+      <p>No judgement when the camera cannot see you well, or you are away. Paused shows a ring.</p>
+    </div>
+  </div>
+  <div class="grid-4 grow" style="align-content: center">
+    <div class="card"><h3>Colour plus words</h3><p>Every state has a title, so colour is never the only signal.</p></div>
+    <div class="card"><h3>Says what to do</h3><p>"Sit back and lift your chest", not just "bad posture".</p></div>
+    <div class="card"><h3>Out of the way</h3><p>Closing the window keeps Belim in the tray. Pause for 30 min or 1 h.</p></div>
+    <div class="card"><h3>Fits the desktop</h3><p>Native window, light or dark theme, or follow the system.</p></div>
+  </div>
+</section>
+
+<section class="slide" aria-label="A day with Belim">
+  <div class="head">
+    <p class="eyebrow">The product</p>
+    <h2>A day with Belim</h2>
+  </div>
+  <div class="steps grow" style="align-content: center">
+    <div class="step">
+      <h3>Save your posture</h3>
+      <p>Sit well and press the button: 3 s to get ready, then 10 s of recording. That is your baseline.</p>
+    </div>
+    <div class="step">
+      <h3>Work</h3>
+      <p>Belim hides in the tray and checks 5 frames a second, 1 a second while you are away.</p>
+    </div>
+    <div class="step">
+      <h3>Get a nudge</h3>
+      <p>Bad posture for 45 s? A short notification says what is wrong and how to fix it.</p>
+    </div>
+    <div class="step">
+      <h3>Take a break</h3>
+      <p>After 45 min of sitting, a break reminder. Leaving the desk for 3 min counts as a break.</p>
+    </div>
+    <div class="step">
+      <h3>Stretch</h3>
+      <p>A guided stretch counts your repetitions from the camera, no extra hardware.</p>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Guided stretch, counted from body landmarks</h3>
+    <div class="grid-4" style="margin-top: 0.3em">
+      <div class="stat"><b>5×</b><span>Arm raises: both wrists above the nose for 0.5 s</span></div>
+      <div class="stat"><b>6×</b><span>Neck turns: nose moves past the shoulders, side to side</span></div>
+      <div class="stat"><b>5×</b><span>Shoulder shrugs: shoulders rise toward the ears and back</span></div>
+      <div class="stat"><b>1 min</b><span>Stand up and walk: nobody in view for a minute</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="slide" aria-label="How it works">
+  <div class="head">
+    <p class="eyebrow">How it works</p>
+    <h2>From a camera frame to a calm nudge</h2>
+  </div>
+  <div class="flow grow" style="align-content: center">
+    <div class="card">
+      <h3>Camera</h3>
+      <p>640×480 at 5 fps, 1 fps when you are away.</p>
+    </div>
+    <div class="card model">
+      <h3>Find you <small>MODEL</small></h3>
+      <p>BlazePose detector, 224 px. Runs only when tracking is lost.</p>
+    </div>
+    <div class="card model">
+      <h3>Landmarks <small>MODEL</small></h3>
+      <p>BlazePose full on a 256 px crop: 39 points, refined with heatmaps.</p>
+    </div>
+    <div class="card">
+      <h3>Smooth</h3>
+      <p>One Euro filter on every point, so jitter does not look like movement.</p>
+    </div>
+    <div class="card">
+      <h3>Measure</h3>
+      <p>9 features: neck ratio, head pitch, face scale, shoulder tilt and more.</p>
+    </div>
+    <div class="card model">
+      <h3>Score <small>+ YOLO</small></h3>
+      <p>Rules against your saved posture, mixed with our YOLO: 0 to 1.</p>
+    </div>
+    <div class="card">
+      <h3>Decide</h3>
+      <p>30 s window: 70% bad frames, for 45 s, at most one alert in 10 min.</p>
+    </div>
+    <div class="card">
+      <h3>Nudge</h3>
+      <p>Notification with a tip, and a sound if you want one.</p>
+    </div>
+  </div>
+  <p class="foot">All three models run on the CPU through <b>tract</b>, a pure-Rust inference engine. No network, no GPU, no Python at run time.</p>
+</section>
+
+<section class="slide" aria-label="Two opinions, one score">
+  <div class="head">
+    <p class="eyebrow">The posture score</p>
+    <h2>Two opinions, one score</h2>
+  </div>
+  <div class="split stretch">
+    <div class="card">
+      <h3>Rules: they know <span class="accent">you</span></h3>
+      <table class="compact">
+        <tr><th>Posture</th><th>Fires when</th></tr>
+        <tr><td><span class="chip forward-head">Head forward</span></td><td>ear-to-shoulder height 15% shorter</td></tr>
+        <tr><td><span class="chip forward-head">Leaning in</span></td><td>face 15% bigger than the shoulders</td></tr>
+        <tr><td><span class="chip head-down">Head down</span></td><td>nose drops 0.12 shoulder widths below the ears</td></tr>
+        <tr><td><span class="chip side-lean">Side lean</span></td><td>nose 0.20 shoulder widths off-centre, or 8° shoulder tilt</td></tr>
+      </table>
+      <p class="small">Score 1 at your posture, 0.5 at a limit, 0 at twice the limit. Limits shown for Medium sensitivity; High uses 0.7×, Low 1.5×.</p>
+    </div>
+    <div class="card">
+      <h3>YOLO: it has seen <span class="accent">postures</span></h3>
+      <p>Looks at the whole frame every 2 s and scores four classes.</p>
+      <div class="pills" style="margin: 0.4em 0">
+        <span class="chip good">good</span>
+        <span class="chip forward-head">forward head</span>
+        <span class="chip head-down">head down</span>
+        <span class="chip side-lean">side lean</span>
+      </div>
+      <p>Its score is the <b>good</b> class's share of the four class scores, each the highest over all candidate boxes.</p>
+      <p class="small">If it is unsure about every class (all below 0.25), the rules decide alone.</p>
+      <div class="card tint" style="margin-top: auto">
+        <h3>Why both?</h3>
+        <p style="color: var(--text)">On unseen photos YOLO tells good from bad in 28 of 32 but names the posture in only 16 of 32. YOLO helps decide <i>whether</i> you sit badly; the rules say <i>how</i>.</p>
+      </div>
+    </div>
+  </div>
+  <div class="formula">score = (1 − <span class="accent">w</span>) · rules + <span class="accent">w</span> · YOLO &nbsp; with <span class="accent">w</span> = 0.5 &nbsp;→&nbsp; below 0.5 the frame is bad</div>
+</section>
+
+<section class="slide dark" aria-label="Part two: the YOLO model">
+  <div class="head">
+    <p class="eyebrow">Part 2 · The YOLO model</p>
+    <h2>We trained our own posture detector</h2>
+    <p class="lead">YOLO11n, fine-tuned on 357 webcam photos of 4 sitting postures, on a laptop CPU.</p>
+  </div>
+  <div class="grid-4 grow" style="align-content: center">
+    <figure>
+      <img class="frame" src="../assets/class_good.jpg" alt="Sitting upright, facing the webcam">
+      <figcaption class="class-label"><span class="chip good">good</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/class_forward_head.jpg" alt="Head pushed toward the webcam">
+      <figcaption class="class-label"><span class="chip forward-head">forward head</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/class_head_down.jpg" alt="Looking down, as at a phone">
+      <figcaption class="class-label"><span class="chip head-down">head down</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/class_side_lean.jpg" alt="Leaning to one side">
+      <figcaption class="class-label"><span class="chip side-lean">side lean</span></figcaption>
+    </figure>
+  </div>
+  <p class="foot">"Leaning in" is folded into forward head here. Belim's rules still tell the two apart.</p>
+</section>
+
+<section class="slide" aria-label="The data">
+  <div class="head">
+    <p class="eyebrow">The data</p>
+    <h2>357 photos from 6 camera setups, split by setup</h2>
+  </div>
+  <div class="grid-6 grow" style="align-content: center">
+    <figure>
+      <img class="frame" src="../assets/session_s1.jpg" alt="Session 1: front camera">
+      <figcaption><b>s1 · Front</b><br>about 60 cm, room light<br><span class="badge">train</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/session_s2.jpg" alt="Session 2: camera from the left">
+      <figcaption><b>s2 · From left</b><br>turned 30–45°, hoodie<br><span class="badge">train</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/session_s3.jpg" alt="Session 3: camera from the right">
+      <figcaption><b>s3 · From right</b><br>closer, hood up<br><span class="badge">train</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/session_s4.jpg" alt="Session 4: camera from above">
+      <figcaption><b>s4 · From above</b><br>laptop raised, new light<br><span class="badge valid">valid</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/session_s5.jpg" alt="Session 5: front camera, farther away">
+      <figcaption><b>s5 · Front, far</b><br>about 90 cm, new wall<br><span class="badge test">test</span></figcaption>
+    </figure>
+    <figure>
+      <img class="frame" src="../assets/session_s6.jpg" alt="Session 6: mixed setups">
+      <figcaption><b>s6 · Mixed</b><br>light, angle, clothes vary<br><span class="badge">train</span></figcaption>
+    </figure>
+  </div>
+  <div class="grid-3">
+    <div class="stat"><b>293 · 32 · 32</b><span>train · valid · test photos</span></div>
+    <div class="stat"><b>8</b><span>photos per posture in each of s1–s5</span></div>
+    <div class="stat"><b>197</b><span>photos in s6, taken in holds of 10 (no head down)</span></div>
+  </div>
+  <p class="foot" style="margin-top: 0">The test setup is never seen in training, so near-identical frames cannot leak from train into test.</p>
+</section>
+
+<section class="slide" aria-label="Labelling">
+  <div class="head">
+    <p class="eyebrow">Labelling</p>
+    <h2>Boxes drawn by a model, then checked by hand</h2>
+  </div>
+  <div class="split wide-right grow center">
+    <div class="steps vertical">
+      <div class="step">
+        <h3>Capture</h3>
+        <p>A small script saves webcam photos; keys 1–4 pick the posture, so the class comes for free.</p>
+      </div>
+      <div class="step">
+        <h3>Pre-fill</h3>
+        <p>A COCO-pretrained YOLO draws the person box, and the largest person gets the posture class.</p>
+      </div>
+      <div class="step">
+        <h3>Check</h3>
+        <p>Every photo reviewed in Roboflow; photos that do not show their posture were removed.</p>
+      </div>
+      <div class="step">
+        <h3>Export</h3>
+        <p>Version 2 drops the old <i>phone</i> class and is exported in YOLO format with the session split.</p>
+      </div>
+    </div>
+    <figure>
+      <img class="frame" src="../assets/annotation_example.jpg" alt="Labelled training photo: a person looking down, inside a head_down box">
+      <figcaption>A checked training label. Dataset: universe.roboflow.com/asylbek/posture-yolo</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="slide" aria-label="Training">
+  <div class="head">
+    <p class="eyebrow">Training</p>
+    <h2>YOLO11n, fine-tuned on a laptop CPU in 74 minutes</h2>
+  </div>
+  <div class="split wide-right grow center">
+    <dl class="specs">
+      <dt>Model</dt><dd>YOLO11n, COCO-pretrained, 2.6 M parameters</dd>
+      <dt>Image size</dt><dd>640 px, batch 16</dd>
+      <dt>Epochs</dt><dd>61 of 100: early stop with patience 30</dd>
+      <dt>Hardware</dt><dd>Intel Core i5-1235U laptop CPU, 74.2 min</dd>
+      <dt>Augmentation</dt><dd>Mosaic (off for the last 10 epochs), HSV colour jitter, translate 0.1, scale 0.5, left-right flip 0.5</dd>
+      <dt>Why flip is safe</dt><dd>Side lean covers both sides, and the other postures are symmetric.</dd>
+    </dl>
+    <figure>
+      <svg class="chart" viewBox="0 0 620 290" role="img" aria-labelledby="curve-title curve-desc">
+      <title id="curve-title">Validation mAP50 by epoch</title>
+      <desc id="curve-desc">Validation mAP50 over 61 epochs. It is noisy, rising from 0.23 at epoch 1 to a peak of 0.797 at epoch 58.</desc>
+      <line class="grid" x1="48" x2="600" y1="252" y2="252"/>
+      <text class="axis-label" x="40" y="256" text-anchor="end">0</text>
+      <line class="grid" x1="48" x2="600" y1="194" y2="194"/>
+      <text class="axis-label" x="40" y="198" text-anchor="end">0.25</text>
+      <line class="grid" x1="48" x2="600" y1="136" y2="136"/>
+      <text class="axis-label" x="40" y="140" text-anchor="end">0.5</text>
+      <line class="grid" x1="48" x2="600" y1="78" y2="78"/>
+      <text class="axis-label" x="40" y="82" text-anchor="end">0.75</text>
+      <line class="grid" x1="48" x2="600" y1="20" y2="20"/>
+      <text class="axis-label" x="40" y="24" text-anchor="end">1</text>
+      <text class="axis-label" x="48.0" y="272" text-anchor="middle">1</text>
+      <text class="axis-label" x="129.6" y="272" text-anchor="middle">10</text>
+      <text class="axis-label" x="220.3" y="272" text-anchor="middle">20</text>
+      <text class="axis-label" x="310.9" y="272" text-anchor="middle">30</text>
+      <text class="axis-label" x="401.6" y="272" text-anchor="middle">40</text>
+      <text class="axis-label" x="492.3" y="272" text-anchor="middle">50</text>
+      <text class="axis-label" x="592.0" y="272" text-anchor="middle">61</text>
+      <text class="axis-label" x="320" y="288" text-anchor="middle">epoch</text>
+      <polyline class="series" points="48.0,197.7 57.1,136.0 66.1,180.1 75.2,162.2 84.3,180.8 93.3,162.7 102.4,172.2 111.5,155.5 120.5,159.0 129.6,123.0 138.7,88.0 147.7,199.6 156.8,132.1 165.9,91.7 174.9,185.2 184.0,149.9 193.1,93.8 202.1,139.9 211.2,123.7 220.3,119.8 229.3,159.4 238.4,117.7 247.5,101.7 256.5,156.4 265.6,146.2 274.7,153.2 283.7,110.9 292.8,120.0 301.9,133.4 310.9,122.3 320.0,72.0 329.1,94.7 338.1,112.6 347.2,107.9 356.3,100.0 365.3,170.3 374.4,158.0 383.5,167.1 392.5,151.5 401.6,159.0 410.7,155.5 419.7,107.0 428.8,133.7 437.9,156.2 446.9,151.1 456.0,111.4 465.1,147.1 474.1,141.1 483.2,94.5 492.3,80.8 501.3,124.2 510.4,139.9 519.5,152.9 528.5,111.6 537.6,134.6 546.7,121.2 555.7,85.7 564.8,67.1 573.9,91.5 582.9,96.6 592.0,135.1"/>
+      <circle class="best" cx="564.8" cy="67.1" r="5"/>
+      <text class="annot" x="554.8" y="55.1" text-anchor="end">peak 0.797 · epoch 58</text>
+      <circle class="hit" cx="48.0" cy="197.7" r="6"><title>Epoch 1: mAP50 0.234</title></circle>
+      <circle class="hit" cx="57.1" cy="136.0" r="6"><title>Epoch 2: mAP50 0.500</title></circle>
+      <circle class="hit" cx="66.1" cy="180.1" r="6"><title>Epoch 3: mAP50 0.310</title></circle>
+      <circle class="hit" cx="75.2" cy="162.2" r="6"><title>Epoch 4: mAP50 0.387</title></circle>
+      <circle class="hit" cx="84.3" cy="180.8" r="6"><title>Epoch 5: mAP50 0.307</title></circle>
+      <circle class="hit" cx="93.3" cy="162.7" r="6"><title>Epoch 6: mAP50 0.385</title></circle>
+      <circle class="hit" cx="102.4" cy="172.2" r="6"><title>Epoch 7: mAP50 0.344</title></circle>
+      <circle class="hit" cx="111.5" cy="155.5" r="6"><title>Epoch 8: mAP50 0.416</title></circle>
+      <circle class="hit" cx="120.5" cy="159.0" r="6"><title>Epoch 9: mAP50 0.401</title></circle>
+      <circle class="hit" cx="129.6" cy="123.0" r="6"><title>Epoch 10: mAP50 0.556</title></circle>
+      <circle class="hit" cx="138.7" cy="88.0" r="6"><title>Epoch 11: mAP50 0.707</title></circle>
+      <circle class="hit" cx="147.7" cy="199.6" r="6"><title>Epoch 12: mAP50 0.226</title></circle>
+      <circle class="hit" cx="156.8" cy="132.1" r="6"><title>Epoch 13: mAP50 0.517</title></circle>
+      <circle class="hit" cx="165.9" cy="91.7" r="6"><title>Epoch 14: mAP50 0.691</title></circle>
+      <circle class="hit" cx="174.9" cy="185.2" r="6"><title>Epoch 15: mAP50 0.288</title></circle>
+      <circle class="hit" cx="184.0" cy="149.9" r="6"><title>Epoch 16: mAP50 0.440</title></circle>
+      <circle class="hit" cx="193.1" cy="93.8" r="6"><title>Epoch 17: mAP50 0.682</title></circle>
+      <circle class="hit" cx="202.1" cy="139.9" r="6"><title>Epoch 18: mAP50 0.483</title></circle>
+      <circle class="hit" cx="211.2" cy="123.7" r="6"><title>Epoch 19: mAP50 0.553</title></circle>
+      <circle class="hit" cx="220.3" cy="119.8" r="6"><title>Epoch 20: mAP50 0.570</title></circle>
+      <circle class="hit" cx="229.3" cy="159.4" r="6"><title>Epoch 21: mAP50 0.399</title></circle>
+      <circle class="hit" cx="238.4" cy="117.7" r="6"><title>Epoch 22: mAP50 0.579</title></circle>
+      <circle class="hit" cx="247.5" cy="101.7" r="6"><title>Epoch 23: mAP50 0.648</title></circle>
+      <circle class="hit" cx="256.5" cy="156.4" r="6"><title>Epoch 24: mAP50 0.412</title></circle>
+      <circle class="hit" cx="265.6" cy="146.2" r="6"><title>Epoch 25: mAP50 0.456</title></circle>
+      <circle class="hit" cx="274.7" cy="153.2" r="6"><title>Epoch 26: mAP50 0.426</title></circle>
+      <circle class="hit" cx="283.7" cy="110.9" r="6"><title>Epoch 27: mAP50 0.608</title></circle>
+      <circle class="hit" cx="292.8" cy="120.0" r="6"><title>Epoch 28: mAP50 0.569</title></circle>
+      <circle class="hit" cx="301.9" cy="133.4" r="6"><title>Epoch 29: mAP50 0.511</title></circle>
+      <circle class="hit" cx="310.9" cy="122.3" r="6"><title>Epoch 30: mAP50 0.559</title></circle>
+      <circle class="hit" cx="320.0" cy="72.0" r="6"><title>Epoch 31: mAP50 0.776</title></circle>
+      <circle class="hit" cx="329.1" cy="94.7" r="6"><title>Epoch 32: mAP50 0.678</title></circle>
+      <circle class="hit" cx="338.1" cy="112.6" r="6"><title>Epoch 33: mAP50 0.601</title></circle>
+      <circle class="hit" cx="347.2" cy="107.9" r="6"><title>Epoch 34: mAP50 0.621</title></circle>
+      <circle class="hit" cx="356.3" cy="100.0" r="6"><title>Epoch 35: mAP50 0.655</title></circle>
+      <circle class="hit" cx="365.3" cy="170.3" r="6"><title>Epoch 36: mAP50 0.352</title></circle>
+      <circle class="hit" cx="374.4" cy="158.0" r="6"><title>Epoch 37: mAP50 0.405</title></circle>
+      <circle class="hit" cx="383.5" cy="167.1" r="6"><title>Epoch 38: mAP50 0.366</title></circle>
+      <circle class="hit" cx="392.5" cy="151.5" r="6"><title>Epoch 39: mAP50 0.433</title></circle>
+      <circle class="hit" cx="401.6" cy="159.0" r="6"><title>Epoch 40: mAP50 0.401</title></circle>
+      <circle class="hit" cx="410.7" cy="155.5" r="6"><title>Epoch 41: mAP50 0.416</title></circle>
+      <circle class="hit" cx="419.7" cy="107.0" r="6"><title>Epoch 42: mAP50 0.625</title></circle>
+      <circle class="hit" cx="428.8" cy="133.7" r="6"><title>Epoch 43: mAP50 0.510</title></circle>
+      <circle class="hit" cx="437.9" cy="156.2" r="6"><title>Epoch 44: mAP50 0.413</title></circle>
+      <circle class="hit" cx="446.9" cy="151.1" r="6"><title>Epoch 45: mAP50 0.435</title></circle>
+      <circle class="hit" cx="456.0" cy="111.4" r="6"><title>Epoch 46: mAP50 0.606</title></circle>
+      <circle class="hit" cx="465.1" cy="147.1" r="6"><title>Epoch 47: mAP50 0.452</title></circle>
+      <circle class="hit" cx="474.1" cy="141.1" r="6"><title>Epoch 48: mAP50 0.478</title></circle>
+      <circle class="hit" cx="483.2" cy="94.5" r="6"><title>Epoch 49: mAP50 0.679</title></circle>
+      <circle class="hit" cx="492.3" cy="80.8" r="6"><title>Epoch 50: mAP50 0.738</title></circle>
+      <circle class="hit" cx="501.3" cy="124.2" r="6"><title>Epoch 51: mAP50 0.551</title></circle>
+      <circle class="hit" cx="510.4" cy="139.9" r="6"><title>Epoch 52: mAP50 0.483</title></circle>
+      <circle class="hit" cx="519.5" cy="152.9" r="6"><title>Epoch 53: mAP50 0.427</title></circle>
+      <circle class="hit" cx="528.5" cy="111.6" r="6"><title>Epoch 54: mAP50 0.605</title></circle>
+      <circle class="hit" cx="537.6" cy="134.6" r="6"><title>Epoch 55: mAP50 0.506</title></circle>
+      <circle class="hit" cx="546.7" cy="121.2" r="6"><title>Epoch 56: mAP50 0.564</title></circle>
+      <circle class="hit" cx="555.7" cy="85.7" r="6"><title>Epoch 57: mAP50 0.717</title></circle>
+      <circle class="hit" cx="564.8" cy="67.1" r="6"><title>Epoch 58: mAP50 0.797</title></circle>
+      <circle class="hit" cx="573.9" cy="91.5" r="6"><title>Epoch 59: mAP50 0.692</title></circle>
+      <circle class="hit" cx="582.9" cy="96.6" r="6"><title>Epoch 60: mAP50 0.670</title></circle>
+      <circle class="hit" cx="592.0" cy="135.1" r="6"><title>Epoch 61: mAP50 0.504</title></circle>
+      </svg>
+      <figcaption>Validation mAP50 by epoch, on session 4. Small validation set, so the curve is noisy.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="slide" aria-label="Results">
+  <div class="head">
+    <p class="eyebrow">Results on a setup it never saw</p>
+    <h2>It tells good from bad in 28 of 32 photos</h2>
+  </div>
+  <div class="grid-5">
+    <div class="stat hero"><b>28/32</b><span>good vs bad right</span></div>
+    <div class="stat"><b>16/32</b><span>exact posture right</span></div>
+    <div class="stat"><b>57.4%</b><span>test mAP50</span></div>
+    <div class="stat"><b>37.3%</b><span>test mAP50-95</span></div>
+    <div class="stat"><b>40 ms</b><span>per photo, PyTorch on the CPU</span></div>
+  </div>
+  <div class="split wide-left grow center">
+    <div class="card">
+      <h3>mAP50 per posture</h3>
+      <div class="bars" role="img" aria-label="Test mAP50 per posture: good 1.00, side lean 0.72, head down 0.39, forward head 0.19" style="margin-top: 0.4em">
+        <div class="bar" title="good: mAP50 1.00"><span>good</span><div class="track"><div class="fill" style="--v: 1"></div></div><span class="val">1.00</span></div>
+        <div class="bar" title="side lean: mAP50 0.72"><span>side lean</span><div class="track"><div class="fill" style="--v: 0.72"></div></div><span class="val">0.72</span></div>
+        <div class="bar" title="head down: mAP50 0.39"><span>head down</span><div class="track"><div class="fill" style="--v: 0.389"></div></div><span class="val">0.39</span></div>
+        <div class="bar" title="forward head: mAP50 0.19"><span>forward head</span><div class="track"><div class="fill" style="--v: 0.187"></div></div><span class="val">0.19</span></div>
+      </div>
+    </div>
+    <ul class="clean">
+      <li><b>Good is the strongest class:</b> mAP50 1.00, the best boxes of the four postures.</li>
+      <li><b>Bad is caught:</b> only 1 of 24 bad-posture photos was called good.</li>
+      <li><b>Naming is the weak spot:</b> the three bad postures get mixed up, mostly as forward head.</li>
+    </ul>
+  </div>
+  <p class="foot" style="margin-top: 0">Test set: session 5, farther camera and a new background, 8 photos per posture. "Right" counts the most confident box per photo (confidence ≥ 0.25).</p>
+</section>
+
+<section class="slide" aria-label="Where it fails">
+  <div class="head">
+    <p class="eyebrow">Where it fails</p>
+    <h2>When unsure, it says "forward head"</h2>
+  </div>
+  <div class="split grow center">
+    <div class="card">
+      <h3>Most confident posture per test photo</h3>
+      <table class="confusion" aria-label="Rows are the true posture, columns the predicted posture">
+        <tr><th scope="col">true ↓ · said →</th><th scope="col">good</th><th scope="col">forward head</th><th scope="col">head down</th><th scope="col">side lean</th></tr>
+        <tr><th scope="row">good</th><td class="hit strong" style="--v: 5">5</td><td style="--v: 3">3</td><td class="zero">0</td><td class="zero">0</td></tr>
+        <tr><th scope="row">forward head</th><td class="zero">0</td><td class="hit strong" style="--v: 8">8</td><td class="zero">0</td><td class="zero">0</td></tr>
+        <tr><th scope="row">head down</th><td class="zero">0</td><td class="strong" style="--v: 8">8</td><td class="hit zero">0</td><td class="zero">0</td></tr>
+        <tr><th scope="row">side lean</th><td style="--v: 1">1</td><td style="--v: 4">4</td><td class="zero">0</td><td class="hit" style="--v: 3">3</td></tr>
+      </table>
+      <p class="small" style="margin-top: 0.4em">Outlined: right answers. 15 of the 16 mistakes say forward head.</p>
+    </div>
+    <figure>
+      <img class="frame" src="../assets/failure_1.jpg" alt="Test photo of a person looking down at a phone, labelled forward_head 0.82">
+      <figcaption><b>True: head down. Said: forward head, 0.82.</b> Head down has the fewest training photos: session 6 added none.</figcaption>
+    </figure>
+  </div>
+  <p class="foot">Fix with data, not tricks: more head-down photos, more people, more rooms.</p>
+</section>
+
+<section class="slide" aria-label="Shipping the model">
+  <div class="head">
+    <p class="eyebrow">Shipping the model</p>
+    <h2>From PyTorch to Rust, with the same answer</h2>
+  </div>
+  <div class="flow" style="grid-template-columns: repeat(4, 1fr)">
+    <div class="card"><h3>best.pt</h3><p>PyTorch weights from training.</p></div>
+    <div class="card"><h3>ONNX export</h3><p>Fixed 640×480 input, the shape of a 4:3 webcam frame.</p></div>
+    <div class="card model"><h3>tract in Rust</h3><p>The same engine that runs BlazePose inside Belim.</p></div>
+    <div class="card"><h3>Every 2 s</h3><p>Frames in between reuse its last score.</p></div>
+  </div>
+  <div class="grid-4 grow" style="align-content: center">
+    <div class="stat"><b>161 ms</b><span>to load and optimise</span></div>
+    <div class="stat"><b>136 ms</b><span>per 640×480 frame</span></div>
+    <div class="stat"><b>≈7%</b><span>of one CPU core, run every 2 s</span></div>
+    <div class="stat hero"><b>2·10⁻⁶</b><span>largest gap from PyTorch's good score, over all 32 test photos</span></div>
+  </div>
+  <div class="card tint">
+    <h3>Optional by design</h3>
+    <p style="color: var(--text)">Ultralytics YOLO is AGPL-3.0, so the model file is not shipped. Belim's code stays MIT / Apache-2.0: it uses YOLO when <code>models/posture_yolo.onnx</code> is present, and the rules alone when it is not.</p>
+  </div>
+</section>
+
+<section class="slide" aria-label="Built like a product">
+  <div class="head">
+    <p class="eyebrow">Built like a product</p>
+    <h2>Measured, tested, and checked against the original</h2>
+  </div>
+  <div class="grid-4">
+    <div class="stat hero"><b>0.49 px</b><span>mean landmark error against MediaPipe's own output (was 4.35 px)</span></div>
+    <div class="stat"><b>323</b><span>automated tests, including a golden test on a reference frame</span></div>
+    <div class="stat"><b>13k+</b><span>lines of Rust in two crates: vision core and desktop app</span></div>
+    <div class="stat"><b>0</b><span>network calls: there is no network code</span></div>
+  </div>
+  <div class="split stretch grow" style="align-content: center">
+    <div class="card">
+      <h3>Matching MediaPipe, step by step</h3>
+      <p>BlazePose was converted from TFLite to ONNX and checked against the original (largest difference 3.5·10⁻⁴). Heatmap refinement and whole grey levels, as MediaPipe does it, took the landmark error from 4.35 px to 0.49 px.</p>
+    </div>
+    <div class="card">
+      <h3>Edge cases find real bugs</h3>
+      <p>New edge-case tests found three: a hand lost from view for one frame ended an arm raise, sitting up after a slouch counted as a shrug, and a break taken by hand hid the next real one. All three are fixed.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide" aria-label="Roadmap">
+  <div class="head">
+    <p class="eyebrow">What's next</p>
+    <h2>Honest limits, clear next steps</h2>
+  </div>
+  <div class="split stretch grow" style="align-content: center">
+    <div class="card big">
+      <h3>Limits today</h3>
+      <ul class="clean warn">
+        <li>The YOLO model has seen one person in one home. Other people and rooms will likely score lower.</li>
+        <li>The landmark model takes 52.8 ms per frame with tract, above our 30 ms target.</li>
+        <li>The accuracy of the combined score has not been measured yet: only YOLO's has.</li>
+        <li>A front camera sees depth poorly: "head forward" is read from the neck looking shorter.</li>
+      </ul>
+    </div>
+    <div class="card big">
+      <h3>Next</h3>
+      <ul class="clean">
+        <li><b>More data:</b> head-down photos first, then more people and rooms.</li>
+        <li><b>Speed:</b> ONNX Runtime ran the BlazePose models 2.6 to 3.9 times faster than tract on the same laptop.</li>
+        <li><b>Smarter rules:</b> use each user's measured spread, not one fixed limit for everyone.</li>
+        <li><b>Measure it:</b> <code>record</code> and <code>eval</code> commands for labelled feature data.</li>
+        <li><b>Learn it:</b> a small classifier on the 9 features, compared with the rules.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="slide dark title-slide" aria-label="Thank you">
+  <div class="head" style="max-width: 52em">
+    <p class="eyebrow brand" style="gap: 0.6em"><span class="logo" style="width: 1.6em; height: 1.6em" aria-hidden="true"></span>Belim</p>
+    <h2 style="font-size: 4em; max-width: none">Sit better without thinking about it.</h2>
+    <p class="lead" style="margin-top: 0.6em">Posture and break reminders that run on your laptop, learn your own posture, and keep your camera to themselves.</p>
+    <div class="grid-3" style="margin-top: 2.2em">
+      <div class="card"><h3>Try it</h3><p><code class="nowrap">cargo run --release -p belim</code></p></div>
+      <div class="card"><h3>Code</h3><p>github.com/iamthefamous/belim</p></div>
+      <div class="card"><h3>Live demo</h3><p>Slouch on camera and watch the score fall.</p></div>
+    </div>
+    <p class="tagline" style="margin-top: 1.4em">Thank you. Questions?</p>
+    <p class="muted" style="margin-top: 0.4em; font-weight: 650">Asylbek Zhunusov · Emir Sakiev</p>
+  </div>
+</section>
+
+</main>
+
+<div class="progress" aria-hidden="true"></div>
+<div class="controls">
+  <button type="button" data-go="-1" aria-label="Previous slide">←</button>
+  <button type="button" data-go="1" aria-label="Next slide">→</button>
+</div>
+<script src="deck.js"></script>
+</body>
+</html>
