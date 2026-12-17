@@ -1,0 +1,10 @@
+{
+  "name": "yolo-posture-deck",
+  "private": true,
+  "scripts": {
+    "build": "node build_deck.js"
+  },
+  "dependencies": {
+    "pptxgenjs": "^4.0.1"
+  }
+}

@@ -27,7 +27,8 @@ pub struct RotatedRect {
 /// This matches MediaPipe's OpenCV `ImageToTensor` converter: the rectangle's corners map to the
 /// output's outer corners, output pixel (u, v) samples the frame at
 /// `corner + (u / out_w) * edge_x + (v / out_h) * edge_y`, and sampling is bilinear with pixel
-/// centres at integer coordinates.
+/// centres at integer coordinates. Like OpenCV warping an 8-bit image, each sample is rounded to
+/// a whole value before scaling.
 #[allow(clippy::too_many_arguments)]
 pub fn warp_into(
     frame: &RgbFrame,
@@ -94,7 +95,9 @@ pub fn warp_into(
             }
             let o = &mut out_row[u * 3..u * 3 + 3];
             for c in 0..3 {
-                o[c] = acc[c] * scale + offset;
+                // `acc` is never negative, so adding 0.5 and truncating rounds to nearest.
+                let value = (acc[c] + 0.5) as u8;
+                o[c] = f32::from(value) * scale + offset;
             }
         }
     }

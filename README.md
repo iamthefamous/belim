@@ -9,6 +9,8 @@ you to take a break after long sitting stretches.
 - Offline and private: no network code, and camera frames never leave memory.
 - CPU only. Pose estimation uses Google's MediaPipe BlazePose models (Apache-2.0), run with
   [tract](https://github.com/sonos/tract).
+- Optional second opinion: when the posture YOLO from `ml/yolo` is exported to
+  `models/posture_yolo.onnx`, its score is combined with the rules' into one posture score.
 
 Belim is a posture reminder, not a medical device. It does not diagnose anything.
 
@@ -18,10 +20,14 @@ Belim is a posture reminder, not a medical device. It does not diagnose anything
 
 - `crates/belim-core`: vision pipeline, posture features, classification and timing logic.
 - `crates/belim`: the desktop app and CLI.
-- `models/`: BlazePose models converted to ONNX (see `models/NOTICE.md`).
+- `models/`: BlazePose models converted to ONNX, and the optional posture YOLO if exported (see
+  `models/NOTICE.md`).
+- `ml/`: machine learning notes, and the posture YOLO project in `ml/yolo`.
 - `reference/`: the test frame and MediaPipe reference landmarks for the golden test.
 - `tools/`: offline scripts that reproduce the model conversion and reference files.
 
 ## License
 
 Code: MIT or Apache-2.0, at your option. Models: Apache-2.0 (MediaPipe), see `models/NOTICE.md`.
+`ml/yolo` and the posture YOLO model it exports are AGPL-3.0 (Ultralytics) and are not part of the
+app's build.

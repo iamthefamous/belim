@@ -1,10 +1,13 @@
 //! Belim: posture and break reminder in the system tray.
 
 mod camera;
+mod cli;
 mod config;
 mod notify;
 mod platform;
 mod sound;
+#[cfg(test)]
+mod testing;
 mod tray;
 mod window;
 mod worker;
@@ -30,12 +33,15 @@ use worker::{Alert, Command, SharedPreview, Status, WorkerEvent, WorkerHandle};
 #[command(
     name = "belim",
     version,
-    about = "Posture and break reminder in the system tray"
+    about = "Posture and break reminder in the system tray",
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
     /// Start in the tray without opening the window.
     #[arg(long)]
     hidden: bool,
+    #[command(subcommand)]
+    command: Option<cli::Command>,
 }
 
 /// What a click in the tray menu or in the window asks for.
@@ -47,6 +53,8 @@ pub enum Action {
     Resume,
     TakeBreak,
     StartStretch,
+    SkipExercise,
+    StopStretch,
     SnoozeBreak,
     Sensitivity(Sensitivity),
     BreakInterval(u32),
@@ -180,6 +188,8 @@ impl App {
             Action::Resume => self.send(Command::Resume),
             Action::TakeBreak => self.send(Command::TakeBreak),
             Action::StartStretch => self.send(Command::StartStretch),
+            Action::SkipExercise => self.send(Command::SkipExercise),
+            Action::StopStretch => self.send(Command::StopStretch),
             Action::SnoozeBreak => self.send(Command::SnoozeBreak),
             Action::Sensitivity(s) => {
                 self.cfg.posture.sensitivity = s;
@@ -192,7 +202,7 @@ impl App {
             Action::BreakInterval(m) => {
                 self.cfg.breaks.interval_min = m;
                 self.save_config();
-                if let Some(t) = &self.tray {
+                if let Some(t) = &mut self.tray {
                     t.set_break_interval(m);
                 }
                 self.send(Command::SetBreakInterval(m));
@@ -310,6 +320,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw_window();
             }
             UserEvent::Worker(WorkerEvent::Frame) => self.redraw_window(),
+            UserEvent::Worker(WorkerEvent::Processed(_)) => {}
+            UserEvent::Worker(WorkerEvent::StretchRep) => {
+                if self.cfg.app.notifications {
+                    sound::play(&self.dirs.sounds_dir(), sound::CHIME);
+                }
+            }
             UserEvent::Repaint(delay) if delay.is_zero() => self.redraw_window(),
             UserEvent::Repaint(delay) => {
                 if let Some(at) = Instant::now().checked_add(delay)
@@ -379,5 +395,8 @@ fn run_tray(hidden: bool) -> Result<()> {
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
-    run_tray(cli.hidden)
+    match cli.command {
+        None => run_tray(cli.hidden),
+        Some(command) => cli::run(command),
+    }
 }

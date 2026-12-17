@@ -6,13 +6,14 @@
 
 use crate::Action;
 use crate::camera::CameraEntry;
-use crate::config::{BREAK_INTERVAL_MAX_MIN, Config, Theme};
+use crate::config::{BREAK_INTERVAL_MAX_MIN, BREAK_INTERVAL_PRESETS_MIN, Config, Theme};
 use crate::tray::{SENSITIVITIES, colour};
-use crate::worker::{Alert, Indicator, Setup, SharedPreview, Status};
+use crate::worker::{Alert, Indicator, Score, Setup, SharedPreview, Status};
 use crate::{platform, sound};
 use anyhow::{Context as _, Result, anyhow};
 use belim_core::APP_NAME;
 use belim_core::classifier::Sensitivity;
+use belim_core::exercises::StretchProgress;
 use belim_core::features::MIN_VISIBILITY;
 use belim_core::types::{Pose, SKELETON};
 use egui::{Color32, Rect, pos2, vec2};
@@ -73,9 +74,10 @@ pub struct Window {
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
     preview: SharedPreview,
-    /// The camera frame as a texture, and the pose seen in it.
+    /// The camera frame as a texture, and the pose and posture score seen in it.
     texture: Option<egui::TextureHandle>,
     pose: Option<Pose>,
+    score: Option<Score>,
     /// `Preview::seq` of the frame in `texture`.
     seq: u64,
     ui: UiState,
@@ -164,6 +166,7 @@ impl Window {
             preview,
             texture: None,
             pose: None,
+            score: None,
             seq: 0,
             ui: UiState::default(),
             window,
@@ -223,9 +226,10 @@ impl Window {
         });
         let texture = self.texture.as_ref();
         let pose = self.pose.as_ref().filter(|_| view.cfg.app.show_skeleton);
+        let score = self.score;
         let state = &mut self.ui;
         self.egui.run(&self.window, |ui| {
-            draw(ui, view, state, texture, pose, &mut actions);
+            draw(ui, view, state, texture, pose, score, &mut actions);
         });
         // SAFETY: the context made current in `open` stays current on this thread.
         unsafe {
@@ -248,6 +252,7 @@ impl Window {
             }
             self.seq = p.seq;
             self.pose = p.pose.clone();
+            self.score = p.score;
             (p.frame.width > 0)
                 .then(|| egui::ColorImage::from_rgb([p.frame.width, p.frame.height], &p.frame.data))
         };
@@ -275,6 +280,7 @@ fn draw(
     state: &mut UiState,
     texture: Option<&egui::TextureHandle>,
     pose: Option<&Pose>,
+    score: Option<Score>,
     actions: &mut Vec<Action>,
 ) {
     // egui may run a frame's UI twice; only the last pass counts.
@@ -293,7 +299,7 @@ fn draw(
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, egui::Sense::hover());
         let (picture, strip) = area.split_top_bottom_at_y(area.bottom() - 30.0);
-        preview(ui, picture, view.status, texture, pose);
+        preview(ui, picture, view.status, texture, pose, score);
         ui.painter_at(strip).text(
             strip.center(),
             egui::Align2::CENTER_CENTER,
@@ -538,7 +544,8 @@ fn controls(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut V
     footer(ui, view, state);
 }
 
-/// Break reminders: on or off, how often, and the break actions.
+/// Break reminders: on or off, how often, and the break actions or the guided stretch in
+/// progress.
 fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec<Action>) {
     let saved = view.cfg.breaks.interval_min;
     if state.break_seen != Some(saved) {
@@ -557,11 +564,22 @@ fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec
         actions.push(Action::BreakInterval(if on { restored } else { 0 }));
     }
     if saved == 0 {
+        if let Some(p) = &view.status.stretch {
+            stretch_progress(ui, p, actions);
+        }
         return;
     }
 
     ui.add_space(2.0);
     ui.label("After sitting for");
+    ui.horizontal(|ui| {
+        for m in BREAK_INTERVAL_PRESETS_MIN {
+            let chosen = saved == m;
+            if ui.selectable_label(chosen, minutes(m)).clicked() && !chosen {
+                actions.push(Action::BreakInterval(m));
+            }
+        }
+    });
     // Hours and minutes on wheels, like a phone's timer.
     let (mut hours, mut mins) = (state.break_min / 60, state.break_min % 60);
     let max_hours = BREAK_INTERVAL_MAX_MIN / 60;
@@ -581,17 +599,46 @@ fn breaks(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut Vec
         actions.push(Action::BreakInterval(state.break_min));
     }
     ui.weak(match view.status.break_in_min {
+        _ if view.status.break_due => "Time for a break.".to_string(),
         Some(left) => format!("Next break in {}.", minutes(left)),
         None => "The countdown starts when you sit down.".to_string(),
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    if let Some(p) = &view.status.stretch {
+        return stretch_progress(ui, p, actions);
+    }
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Take a break now").clicked() {
             actions.push(Action::TakeBreak);
         }
-        let snooze = format!("Snooze {} min", view.cfg.breaks.snooze_min);
-        if ui.button(snooze).clicked() {
-            actions.push(Action::SnoozeBreak);
+        if view.cfg.breaks.guided_stretch && ui.button("Start guided stretch").clicked() {
+            actions.push(Action::StartStretch);
+        }
+        if view.status.break_due {
+            let snooze = format!("Snooze {} min", view.cfg.breaks.snooze_min);
+            if ui.button(snooze).clicked() {
+                actions.push(Action::SnoozeBreak);
+            }
+        }
+    });
+}
+
+/// The exercise in progress, what to do, how far along it is, and Skip and Stop.
+fn stretch_progress(ui: &mut egui::Ui, p: &StretchProgress, actions: &mut Vec<Action>) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.strong(p.exercise.name());
+        ui.weak(format!("Step {} of {}", p.index + 1, p.total));
+    });
+    ui.label(p.exercise.instruction());
+    let done = p.reps as f32 / p.target.max(1) as f32;
+    ui.add(egui::ProgressBar::new(done).text(format!("{} of {}", p.reps, p.target)));
+    ui.horizontal(|ui| {
+        if ui.button("Skip").clicked() {
+            actions.push(Action::SkipExercise);
+        }
+        if ui.button("Stop").clicked() {
+            actions.push(Action::StopStretch);
         }
     });
 }
@@ -625,13 +672,14 @@ fn banner(ui: &mut egui::Ui, status: &Status) {
 }
 
 /// The camera frame in `area`, mirrored like a mirror, framed in the status colour, with the
-/// detected skeleton and the recording progress on top.
+/// detected skeleton, the posture score and the recording progress on top.
 fn preview(
     ui: &egui::Ui,
     area: Rect,
     status: &Status,
     texture: Option<&egui::TextureHandle>,
     pose: Option<&Pose>,
+    score: Option<Score>,
 ) {
     let painter = ui.painter_at(area);
     let Some(texture) = texture else {
@@ -678,9 +726,27 @@ fn preview(
         egui::Stroke::new(5.0, colour),
         egui::StrokeKind::Inside,
     );
+    if let Some(score) = score {
+        score_badge(&painter, rect, score);
+    }
     if let Some(setup) = &status.setup {
         setup_overlay(&painter, rect, setup);
     }
+}
+
+/// The frame's posture score in the picture's top-left corner, and the models that gave it.
+fn score_badge(painter: &egui::Painter, rect: Rect, score: Score) {
+    let models = match (score.from_rules, score.from_yolo) {
+        (true, true) => "rules + YOLO",
+        (true, false) => "rules",
+        _ => "YOLO",
+    };
+    let text = format!("Posture score {:.0} · {models}", score.value * 100.0);
+    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
+    let at = rect.min + vec2(14.0, 14.0);
+    let background = Rect::from_min_size(at, galley.size()).expand(6.0);
+    painter.rect_filled(background, 6.0, Color32::from_black_alpha(150));
+    painter.galley(at, galley, Color32::WHITE);
 }
 
 /// Progress of recording the good posture, over the dimmed camera picture.
@@ -874,5 +940,252 @@ fn settings(ui: &mut egui::Ui, view: &View, state: &mut UiState, actions: &mut V
     let mut at_login = view.cfg.app.start_at_login;
     if ui.checkbox(&mut at_login, "Start at login").changed() {
         actions.push(Action::ToggleStartAtLogin);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::epaint::Shape;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+
+    fn collect(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+        match shape {
+            Shape::Text(t) => {
+                let rect = Rect::from_min_size(t.pos, t.galley.size());
+                out.push((t.galley.text().to_string(), rect));
+            }
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    /// The breaks section drawn headless, with the clicks asked of it.
+    struct Section {
+        ctx: egui::Context,
+        state: UiState,
+        text: Vec<(String, Rect)>,
+        actions: Vec<Action>,
+    }
+
+    impl Section {
+        fn new(interval_min: u32, break_due: bool) -> (Section, Config, Status) {
+            let mut cfg = Config::default();
+            cfg.breaks.interval_min = interval_min;
+            let status = Status {
+                break_due,
+                ..Status::default()
+            };
+            let section = Section {
+                ctx: egui::Context::default(),
+                state: UiState::default(),
+                text: Vec::new(),
+                actions: Vec::new(),
+            };
+            (section, cfg, status)
+        }
+
+        fn draw(&mut self, cfg: &Config, status: &Status, events: Vec<Event>) {
+            let view = View {
+                cfg,
+                status,
+                cameras: &[],
+                in_tray: true,
+                sounds_dir: Path::new(""),
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 800.0))),
+                events,
+                ..RawInput::default()
+            };
+            let (state, actions) = (&mut self.state, &mut self.actions);
+            let out = self
+                .ctx
+                .run_ui(input, |ui| breaks(ui, &view, state, actions));
+            self.text.clear();
+            for clipped in &out.shapes {
+                collect(&clipped.shape, &mut self.text);
+            }
+        }
+
+        fn has(&self, text: &str) -> bool {
+            self.text.iter().any(|(t, _)| t == text)
+        }
+
+        fn click(&mut self, cfg: &Config, status: &Status, label: &str) {
+            let (_, rect) = self
+                .text
+                .iter()
+                .find(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("no {label:?} in {:?}", self.text))
+                .clone();
+            let pos = rect.center();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.draw(cfg, status, vec![Event::PointerMoved(pos)]);
+            self.draw(cfg, status, vec![button(true)]);
+            self.draw(cfg, status, vec![button(false)]);
+        }
+    }
+
+    #[test]
+    fn minutes_read_as_minutes_hours_or_both() {
+        assert_eq!(minutes(0), "0 min");
+        assert_eq!(minutes(45), "45 min");
+        assert_eq!(minutes(60), "1 h");
+        assert_eq!(minutes(65), "1 h 5 min");
+        assert_eq!(minutes(180), "3 h");
+    }
+
+    #[test]
+    fn every_preset_is_offered_while_reminders_are_on() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        s.draw(&cfg, &status, vec![]);
+        for m in BREAK_INTERVAL_PRESETS_MIN {
+            assert!(s.has(&minutes(m)), "{m} min missing in {:?}", s.text);
+        }
+    }
+
+    #[test]
+    fn with_reminders_off_only_the_switch_is_shown() {
+        let (mut s, cfg, status) = Section::new(0, false);
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Remind me to take breaks"));
+        for m in BREAK_INTERVAL_PRESETS_MIN {
+            assert!(!s.has(&minutes(m)), "{m} min shown");
+        }
+        assert!(!s.has("After sitting for"));
+    }
+
+    #[test]
+    fn snooze_is_shown_only_when_a_break_is_due() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Take a break now"));
+        assert!(!s.text.iter().any(|(t, _)| t.starts_with("Snooze")));
+        assert!(s.has("The countdown starts when you sit down."));
+        let due = Status {
+            break_due: true,
+            ..status
+        };
+        s.draw(&cfg, &due, vec![]);
+        assert!(s.has("Take a break now"));
+        assert!(s.has("Snooze 10 min"));
+        assert!(s.has("Time for a break."));
+    }
+
+    #[test]
+    fn clicking_a_preset_asks_for_it_but_the_current_one_asks_for_nothing() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        s.draw(&cfg, &status, vec![]);
+        s.click(&cfg, &status, "1 h");
+        assert_eq!(s.actions, [Action::BreakInterval(60)]);
+        s.actions.clear();
+        s.click(&cfg, &status, "45 min");
+        assert_eq!(s.actions, []);
+    }
+
+    #[test]
+    fn clicking_the_break_buttons_asks_for_a_break_or_a_snooze() {
+        let (mut s, cfg, status) = Section::new(45, true);
+        s.draw(&cfg, &status, vec![]);
+        s.click(&cfg, &status, "Snooze 10 min");
+        assert_eq!(s.actions, [Action::SnoozeBreak]);
+        s.actions.clear();
+        s.click(&cfg, &status, "Take a break now");
+        assert_eq!(s.actions, [Action::TakeBreak]);
+    }
+
+    #[test]
+    fn start_guided_stretch_sits_next_to_take_a_break_and_asks_for_a_stretch() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Take a break now"));
+        s.click(&cfg, &status, "Start guided stretch");
+        assert_eq!(s.actions, [Action::StartStretch]);
+    }
+
+    #[test]
+    fn with_guided_stretches_off_in_the_config_none_is_offered() {
+        let (mut s, mut cfg, status) = Section::new(45, false);
+        cfg.breaks.guided_stretch = false;
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Take a break now"));
+        assert!(!s.has("Start guided stretch"));
+    }
+
+    fn stretching(status: Status) -> Status {
+        Status {
+            stretch: Some(StretchProgress {
+                exercise: belim_core::exercises::Exercise::NeckTurns,
+                reps: 2,
+                target: 6,
+                index: 1,
+                total: 4,
+            }),
+            ..status
+        }
+    }
+
+    #[test]
+    fn a_running_stretch_shows_its_exercise_and_progress_instead_of_the_break_buttons() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        let status = stretching(status);
+        s.draw(&cfg, &status, vec![]);
+        for text in [
+            "Neck turns",
+            "Step 2 of 4",
+            "2 of 6",
+            "Turn your head slowly to one side, then to the other, 3 times each side.",
+            "Skip",
+            "Stop",
+        ] {
+            assert!(s.has(text), "{text:?} missing in {:?}", s.text);
+        }
+        assert!(!s.has("Start guided stretch"));
+        assert!(!s.has("Take a break now"));
+    }
+
+    #[test]
+    fn skip_and_stop_ask_for_the_next_exercise_or_the_end_of_the_stretch() {
+        let (mut s, cfg, status) = Section::new(45, false);
+        let status = stretching(status);
+        s.draw(&cfg, &status, vec![]);
+        s.click(&cfg, &status, "Skip");
+        assert_eq!(s.actions, [Action::SkipExercise]);
+        s.actions.clear();
+        s.click(&cfg, &status, "Stop");
+        assert_eq!(s.actions, [Action::StopStretch]);
+    }
+
+    #[test]
+    fn a_stretch_started_from_the_tray_shows_with_reminders_off() {
+        let (mut s, cfg, status) = Section::new(0, false);
+        s.draw(&cfg, &stretching(status), vec![]);
+        assert!(s.has("Neck turns"));
+        assert!(s.has("Stop"));
+        assert!(!s.has("After sitting for"));
+    }
+
+    #[test]
+    fn a_running_stretch_can_still_be_stopped_with_guided_stretches_off_in_the_config() {
+        let (mut s, mut cfg, status) = Section::new(45, false);
+        cfg.breaks.guided_stretch = false;
+        let status = stretching(status);
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Skip") && s.has("Stop"), "{:?}", s.text);
+        s.click(&cfg, &status, "Stop");
+        assert_eq!(s.actions, [Action::StopStretch]);
+        let idle = Status {
+            stretch: None,
+            ..status
+        };
+        s.draw(&cfg, &idle, vec![]);
+        assert!(s.has("Take a break now"));
+        assert!(!s.has("Start guided stretch"));
     }
 }
