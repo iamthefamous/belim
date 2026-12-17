@@ -103,7 +103,9 @@ fn visible(pose: &Pose, landmarks: &[usize]) -> bool {
 ///
 /// The hold needs the nose and both wrists clearly visible, and any frame without them breaks
 /// it. Lowering needs both shoulders clearly visible, with each wrist either seen below both
-/// shoulders or gone from view: hands lowered to the sides leave a desk webcam's picture.
+/// shoulders or gone from view: hands lowered to the sides leave a desk webcam's picture. A wrist
+/// gone from view that the model still places above the nose is a raise that went unclear for a
+/// frame, not a lowered one.
 #[derive(Debug, Default)]
 pub struct ArmRaises {
     reps: u32,
@@ -116,10 +118,13 @@ pub struct ArmRaises {
 impl ArmRaises {
     const WRISTS: [usize; 2] = [lm::LEFT_WRIST, lm::RIGHT_WRIST];
 
+    fn above_nose(pose: &Pose, wrist: usize) -> bool {
+        pose.point(wrist).y < pose.point(lm::NOSE).y
+    }
+
     fn arms_up(pose: &Pose) -> bool {
-        let nose = pose.point(lm::NOSE).y;
         visible(pose, &[lm::NOSE, lm::LEFT_WRIST, lm::RIGHT_WRIST])
-            && Self::WRISTS.iter().all(|&w| pose.point(w).y < nose)
+            && Self::WRISTS.iter().all(|&w| Self::above_nose(pose, w))
     }
 
     fn arms_down(pose: &Pose) -> bool {
@@ -127,7 +132,13 @@ impl ArmRaises {
             .point(lm::LEFT_SHOULDER)
             .y
             .max(pose.point(lm::RIGHT_SHOULDER).y);
-        let lowered = |w: usize| !pose.visible(w, MIN_VISIBILITY) || pose.point(w).y > shoulders;
+        let lowered = |w: usize| {
+            if pose.visible(w, MIN_VISIBILITY) {
+                pose.point(w).y > shoulders
+            } else {
+                !Self::above_nose(pose, w)
+            }
+        };
         visible(pose, &[lm::LEFT_SHOULDER, lm::RIGHT_SHOULDER])
             && Self::WRISTS.iter().all(|&w| lowered(w))
     }
@@ -221,6 +232,11 @@ impl RepCounter for NeckTurns {
 /// median over the first [`SHRUG_REFERENCE_S`] of the exercise, counted from the first usable
 /// frame; shrugs during that second are not counted. Only frames with the face, an ear and both
 /// shoulders clearly visible ([`FrameMode::Full`]) are used.
+///
+/// Slouching lowers `neck_ratio` as much as a shrug does, by dropping the head rather than
+/// raising the shoulders. So the return must be made by the shoulders: from the frame that saw
+/// the rise to the one that sees the return, they must come down in the picture further than the
+/// ears go up. Sitting up straight after a slouch lifts the ears instead and is not counted.
 #[derive(Debug)]
 pub struct ShoulderShrugs {
     reps: u32,
@@ -228,7 +244,25 @@ pub struct ShoulderShrugs {
     /// Without a saved baseline: when taking the reference ends, and what was seen until then.
     learn_until: Option<f64>,
     samples: Vec<f32>,
-    raised: bool,
+    /// Where the shoulders and ears were in the frame that saw the rise.
+    raised: Option<Heights>,
+}
+
+/// Image y, in pixels, of the middle of the shoulders and of the ears.
+#[derive(Clone, Copy, Debug)]
+struct Heights {
+    shoulders: f32,
+    ears: f32,
+}
+
+impl Heights {
+    fn of(pose: &Pose) -> Self {
+        let mid = |a, b| pose.point(a).mid(pose.point(b)).y;
+        Self {
+            shoulders: mid(lm::LEFT_SHOULDER, lm::RIGHT_SHOULDER),
+            ears: mid(lm::LEFT_EAR, lm::RIGHT_EAR),
+        }
+    }
 }
 
 impl ShoulderShrugs {
@@ -239,7 +273,7 @@ impl ShoulderShrugs {
             reference: baseline_neck_ratio.filter(|r| r.is_finite()),
             learn_until: None,
             samples: Vec::new(),
-            raised: false,
+            raised: None,
         }
     }
 
@@ -251,7 +285,7 @@ impl ShoulderShrugs {
 
 impl RepCounter for ShoulderShrugs {
     fn update(&mut self, now: f64, seen: Observation) -> bool {
-        let Observation::Person { features, .. } = seen else {
+        let Observation::Person { pose, features } = seen else {
             return false;
         };
         let neck = features.neck_ratio;
@@ -272,16 +306,24 @@ impl RepCounter for ShoulderShrugs {
             }
         };
         let rise = reference - neck;
-        if !self.raised {
-            self.raised = rise > SHRUG_RISE;
+        let Some(up) = self.raised else {
+            if rise > SHRUG_RISE {
+                self.raised = Some(Heights::of(pose));
+            }
+            return false;
+        };
+        if rise >= SHRUG_BACK {
             return false;
         }
-        if rise < SHRUG_BACK {
-            self.raised = false;
-            self.reps += 1;
-            return true;
+        self.raised = None;
+        let back = Heights::of(pose);
+        let shoulders_down = back.shoulders - up.shoulders;
+        let ears_up = up.ears - back.ears;
+        if shoulders_down <= ears_up {
+            return false;
         }
-        false
+        self.reps += 1;
+        true
     }
 
     fn reps(&self) -> u32 {
