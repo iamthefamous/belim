@@ -885,4 +885,22 @@ mod tests {
         let text = toml::to_string_pretty(&changed).unwrap();
         assert_eq!(Config::parse_lenient(&text), changed);
     }
+
+    #[test]
+    fn guided_stretches_are_on_unless_the_file_turns_them_off() {
+        assert!(Config::default().breaks.guided_stretch);
+        assert!(
+            Config::parse_lenient("[breaks]\ninterval_min = 30\n")
+                .breaks
+                .guided_stretch
+        );
+        assert!(Config::parse_lenient("").breaks.guided_stretch);
+
+        let off = Config::parse_lenient("[breaks]\nguided_stretch = false\ninterval_min = 30\n");
+        assert!(!off.breaks.guided_stretch);
+        assert_eq!(off.breaks.interval_min, 30);
+        let dotted = Config::parse_lenient("breaks.guided_stretch = false\n");
+        assert!(!dotted.breaks.guided_stretch);
+        assert_eq!(dotted.breaks.interval_min, 45);
+    }
 }

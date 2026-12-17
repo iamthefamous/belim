@@ -754,6 +754,136 @@ mod tests {
         assert!(refused_by_the_limits(&err), "{err:#}");
     }
 
+    fn encoded(img: &image::DynamicImage, format: image::ImageFormat) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut bytes), format)
+            .unwrap();
+        bytes
+    }
+
+    fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([(x * 7) as u8, (y * 5) as u8, 90])
+        });
+        encoded(&img.into(), image::ImageFormat::Png)
+    }
+
+    fn jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([120, 130, 140]));
+        encoded(&img.into(), image::ImageFormat::Jpeg)
+    }
+
+    /// A JPEG whose frame header says `width` x `height` over data for a small picture.
+    fn jpeg_claiming(width: u16, height: u16) -> Vec<u8> {
+        let mut jpeg = jpeg_bytes(16, 16);
+        let mut at = 2;
+        while jpeg[at + 1] != 0xC0 {
+            at += 2 + usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+        }
+        jpeg[at + 5..at + 7].copy_from_slice(&height.to_be_bytes());
+        jpeg[at + 7..at + 9].copy_from_slice(&width.to_be_bytes());
+        jpeg
+    }
+
+    #[test]
+    fn a_truncated_picture_is_an_error_naming_the_file_not_a_panic() {
+        let tmp = TempDir::new("cli-truncated");
+        let png = png_bytes(64, 64);
+        let jpeg = jpeg_bytes(64, 64);
+        for (name, whole, kept) in [
+            ("half.png", &png, png.len() / 2),
+            ("cut-in-the-pixels.png", &png, png.len() - 12 - 10),
+            ("header-only.png", &png, 33),
+            ("signature-only.png", &png, 8),
+            ("one-byte.png", &png, 1),
+            ("half.jpg", &jpeg, jpeg.len() / 2),
+            ("header-only.jpg", &jpeg, 20),
+        ] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, &whole[..kept]).unwrap();
+            let err = open_image(&path).unwrap_err();
+            assert!(format!("{err:#}").contains(name), "{name}: {err:#}");
+            assert!(read_frame(&path).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_empty_file_is_an_error_naming_it() {
+        let tmp = TempDir::new("cli-empty");
+        let path = tmp.path().join("empty.png");
+        std::fs::write(&path, b"").unwrap();
+        let err = open_image(&path).unwrap_err();
+        assert!(format!("{err:#}").contains("empty.png"), "{err:#}");
+        let err = open_image(tmp.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("cli-empty"), "{err:#}");
+    }
+
+    #[test]
+    fn a_picture_with_no_pixels_is_an_error() {
+        let tmp = TempDir::new("cli-no-pixels");
+        for (name, width, height) in [("0x0.png", 0, 0), ("0x5.png", 0, 5), ("5x0.png", 5, 0)] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, png_claiming(width, height)).unwrap();
+            let err = open_image(&path).unwrap_err();
+            assert!(!refused_by_the_limits(&err), "{name}: {err:#}");
+            assert!(format!("{err:#}").contains(name), "{name}: {err:#}");
+        }
+    }
+
+    #[test]
+    fn a_one_pixel_picture_is_a_one_pixel_frame_whatever_its_colour_type() {
+        let tmp = TempDir::new("cli-one-pixel");
+        let pixels: [(&str, image::DynamicImage, [u8; 3]); 3] = [
+            (
+                "rgb.png",
+                image::RgbImage::from_pixel(1, 1, image::Rgb([9, 8, 7])).into(),
+                [9, 8, 7],
+            ),
+            (
+                "grey.png",
+                image::GrayImage::from_pixel(1, 1, image::Luma([77])).into(),
+                [77; 3],
+            ),
+            (
+                "rgba.png",
+                image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 0])).into(),
+                [1, 2, 3],
+            ),
+        ];
+        for (name, img, rgb) in pixels {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, encoded(&img, image::ImageFormat::Png)).unwrap();
+            let frame = read_frame(&path).unwrap();
+            assert_eq!((frame.width, frame.height), (1, 1), "{name}");
+            assert_eq!(frame.data, rgb, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_format_is_taken_from_the_contents_not_the_name() {
+        let tmp = TempDir::new("cli-format");
+        let path = tmp.path().join("really-a-jpeg.png");
+        std::fs::write(&path, jpeg_bytes(16, 8)).unwrap();
+        let img = open_image(&path).unwrap();
+        assert_eq!((img.width(), img.height()), (16, 8));
+    }
+
+    #[test]
+    fn a_jpeg_claiming_a_huge_picture_is_refused_whatever_the_data_behind_it() {
+        let tmp = TempDir::new("cli-jpeg-claims");
+        for (name, width, height) in [
+            ("65535-square.jpg", 65535, 65535),
+            ("too-wide.jpg", 8193, 8),
+            ("too-tall.jpg", 8, 8193),
+        ] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, jpeg_claiming(width, height)).unwrap();
+            let err = open_image(&path).unwrap_err();
+            assert!(refused_by_the_limits(&err), "{name}: {err:#}");
+            assert!(format!("{err:#}").contains(name), "{name}: {err:#}");
+        }
+    }
+
     #[test]
     fn summary_of_nothing_is_nothing() {
         assert_eq!(summary(&mut []), None);

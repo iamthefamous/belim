@@ -1170,4 +1170,22 @@ mod tests {
         assert!(s.has("Stop"));
         assert!(!s.has("After sitting for"));
     }
+
+    #[test]
+    fn a_running_stretch_can_still_be_stopped_with_guided_stretches_off_in_the_config() {
+        let (mut s, mut cfg, status) = Section::new(45, false);
+        cfg.breaks.guided_stretch = false;
+        let status = stretching(status);
+        s.draw(&cfg, &status, vec![]);
+        assert!(s.has("Skip") && s.has("Stop"), "{:?}", s.text);
+        s.click(&cfg, &status, "Stop");
+        assert_eq!(s.actions, [Action::StopStretch]);
+        let idle = Status {
+            stretch: None,
+            ..status
+        };
+        s.draw(&cfg, &idle, vec![]);
+        assert!(s.has("Take a break now"));
+        assert!(!s.has("Start guided stretch"));
+    }
 }

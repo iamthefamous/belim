@@ -204,6 +204,50 @@ fn image_of_a_file_that_is_not_a_picture_is_an_error() {
 }
 
 #[test]
+fn image_of_a_truncated_picture_is_an_error_naming_the_file() {
+    let whole = std::fs::read(reference_frame()).unwrap();
+    for (name, kept) in [("cut-in-half.png", whole.len() / 2), ("signature.png", 8)] {
+        let path = scratch().join(name);
+        std::fs::write(&path, &whole[..kept]).unwrap();
+        let run = belim(&["image", path.to_str().unwrap()]);
+        assert_eq!(run.code, Some(1), "{name}");
+        assert!(run.stderr.contains(name), "{name}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{name}: {}", run.stdout);
+    }
+}
+
+#[test]
+fn image_of_a_picture_that_claims_to_be_enormous_is_refused_without_decoding_it() {
+    let mut jpeg = Vec::new();
+    image::RgbImage::from_pixel(16, 16, image::Rgb([120, 130, 140]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    let mut at = 2;
+    while jpeg[at + 1] != 0xC0 {
+        at += 2 + usize::from(u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]));
+    }
+    jpeg[at + 5..at + 9].copy_from_slice(&[0xFF; 4]);
+    let path = scratch().join("claims-65535-square.jpg");
+    std::fs::write(&path, jpeg).unwrap();
+    for args in [
+        ["image", path.to_str().unwrap()],
+        ["bench", path.to_str().unwrap()],
+    ] {
+        let run = belim(&args);
+        assert_eq!(run.code, Some(1), "{args:?}");
+        assert!(
+            run.stderr.contains("claims-65535-square.jpg"),
+            "{}",
+            run.stderr
+        );
+        assert!(run.stderr.contains("limit"), "{}", run.stderr);
+    }
+}
+
+#[test]
 fn image_of_a_picture_without_a_person_finds_nobody() {
     for (name, w, h) in [("blank-64.png", 64, 64), ("blank-1.png", 1, 1)] {
         let file = blank_picture(name, w, h);

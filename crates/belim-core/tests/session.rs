@@ -2,7 +2,7 @@
 //! snooze, break and settings calls the worker makes in between.
 
 use belim_core::clock::{Clock, FakeClock};
-use belim_core::session::{BreakConfig, SessionEvent, SittingTimer};
+use belim_core::session::{BreakConfig, MANUAL_BREAK_GRACE_S, SessionEvent, SittingTimer};
 
 const MIN: f64 = 60.0;
 
@@ -461,4 +461,172 @@ fn the_same_interval_while_frozen_keeps_the_schedule_and_the_freeze() {
     assert!(close(t.sitting_s(clock.now()), 20.0 * MIN));
     assert!(t.update(clock.now(), true).is_none());
     assert!(close(due_in(&t, &clock), 25.0 * MIN));
+}
+
+fn breaks_taken(events: &[SessionEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, SessionEvent::BreakTaken { .. }))
+        .count()
+}
+
+#[test]
+fn the_grace_for_leaving_after_a_break_by_hand_ends_at_exactly_five_minutes() {
+    assert_eq!(MANUAL_BREAK_GRACE_S, 300.0);
+    for (left_at, counted) in [
+        (299.0, false),
+        (299.75, false),
+        (300.0, true),
+        (300.25, true),
+    ] {
+        let (mut t, _) = setup();
+        t.start_break(0.0);
+        for seen_at in 0..=left_at as u32 {
+            t.update(f64::from(seen_at), true);
+        }
+        assert_eq!(t.update(left_at, false), None);
+        let event = t.update(left_at + 180.0, false);
+        assert_eq!(
+            matches!(event, Some(SessionEvent::BreakTaken { .. })),
+            counted,
+            "left at {left_at} s"
+        );
+    }
+}
+
+#[test]
+fn the_grace_does_not_stretch_with_a_long_time_away_before_a_break_counts() {
+    let two_hours = BreakConfig {
+        away_reset_s: 120.0 * MIN,
+        ..BreakConfig::default()
+    };
+    for (stayed, counted) in [(4.0 * MIN, false), (6.0 * MIN, true)] {
+        let mut t = SittingTimer::new(two_hours);
+        let clock = FakeClock::default();
+        t.start_break(clock.now());
+        feed(&mut t, &clock, stayed, true);
+        assert!(feed(&mut t, &clock, 119.0 * MIN, false).is_empty());
+        let events = feed(&mut t, &clock, MIN, false);
+        assert_eq!(
+            breaks_taken(&events),
+            usize::from(counted),
+            "stayed {stayed} s"
+        );
+    }
+}
+
+#[test]
+fn a_break_by_hand_while_frozen_gets_its_grace_from_the_resume() {
+    for (stayed, breaks) in [(MANUAL_BREAK_GRACE_S - 1.0, 0), (MANUAL_BREAK_GRACE_S, 1)] {
+        let (mut t, clock) = setup();
+        feed(&mut t, &clock, 20.0 * MIN, true);
+        frozen(&mut t, &clock, 10.0 * MIN);
+        t.start_break(clock.now());
+        assert!(t.update(clock.now(), true).is_none());
+        feed(&mut t, &clock, stayed, true);
+        let events = feed(&mut t, &clock, 3.0 * MIN, false);
+        assert_eq!(breaks_taken(&events), breaks, "stayed {stayed} s");
+    }
+}
+
+#[test]
+fn a_break_by_hand_started_before_a_freeze_and_a_second_one_during_it_count_from_the_later() {
+    let (mut t, clock) = setup();
+    feed(&mut t, &clock, 20.0 * MIN, true);
+    t.start_break(clock.now());
+    feed(&mut t, &clock, 4.0 * MIN, true);
+    frozen(&mut t, &clock, 10.0 * MIN);
+    t.start_break(clock.now());
+    feed(&mut t, &clock, 4.0 * MIN, true);
+    let events = feed(&mut t, &clock, 3.0 * MIN, false);
+    assert_eq!(
+        breaks_taken(&events),
+        0,
+        "8 minutes after the first, 4 after the second"
+    );
+}
+
+#[test]
+fn a_second_break_by_hand_moves_the_grace_to_itself() {
+    let (mut t, clock) = setup();
+    t.start_break(clock.now());
+    feed(&mut t, &clock, 200.0, true);
+    t.start_break(clock.now());
+    feed(&mut t, &clock, 200.0, true);
+    let events = feed(&mut t, &clock, 3.0 * MIN, false);
+    assert_eq!(
+        breaks_taken(&events),
+        0,
+        "400 s after the first, 200 s after the second"
+    );
+}
+
+#[test]
+fn a_snooze_after_a_break_by_hand_changes_nothing() {
+    let (mut t, clock) = setup();
+    feed(&mut t, &clock, 45.0 * MIN, true);
+    assert!(t.break_due());
+    t.start_break(clock.now());
+    t.snooze(clock.now());
+    assert!(!t.break_due());
+    assert_eq!(
+        t.due_in_s(clock.now()),
+        None,
+        "snooze scheduled a reminder from nothing"
+    );
+    feed(&mut t, &clock, 10.0, true);
+    assert!(close(due_in(&t, &clock), 45.0 * MIN - 10.0));
+    t.snooze(clock.now());
+    assert!(close(due_in(&t, &clock), 45.0 * MIN - 10.0));
+    assert_eq!(breaks_taken(&feed(&mut t, &clock, 3.0 * MIN, false)), 0);
+}
+
+#[test]
+fn a_new_interval_after_a_break_by_hand_applies_when_sitting_starts_again() {
+    let (mut t, clock) = setup();
+    feed(&mut t, &clock, 20.0 * MIN, true);
+    t.start_break(clock.now());
+    t.set_config(with_interval(30.0));
+    assert_eq!(t.due_in_s(clock.now()), None);
+    assert!(!t.break_due());
+    t.update(clock.now(), true);
+    assert!(close(due_in(&t, &clock), 30.0 * MIN));
+    feed(&mut t, &clock, 20.0, true);
+    t.set_config(with_interval(40.0));
+    assert!(close(due_in(&t, &clock), 40.0 * MIN - 20.0));
+    assert_eq!(breaks_taken(&feed(&mut t, &clock, 3.0 * MIN, false)), 0);
+}
+
+#[test]
+fn new_settings_after_a_break_by_hand_keep_the_break_counted_and_use_the_new_away_length() {
+    for away in [MIN, 3.0 * MIN, 10.0 * MIN] {
+        let (mut t, clock) = setup();
+        feed(&mut t, &clock, 20.0 * MIN, true);
+        t.start_break(clock.now());
+        feed(&mut t, &clock, 20.0, true);
+        t.set_config(BreakConfig {
+            away_reset_s: away,
+            ..BreakConfig::default()
+        });
+        assert!(feed(&mut t, &clock, away - 1.0, false).is_empty());
+        let events = feed(&mut t, &clock, 1.0, false);
+        assert!(
+            events.is_empty(),
+            "the break was already counted ({away} s away)"
+        );
+        assert_eq!(t.sitting_s(clock.now()), 0.0, "{away} s away");
+        feed(&mut t, &clock, 30.0, true);
+        assert!(close(t.sitting_s(clock.now()), 30.0));
+    }
+}
+
+#[test]
+fn leaving_straight_after_a_break_by_hand_and_staying_away_leaves_no_grace_behind() {
+    let (mut t, clock) = setup();
+    feed(&mut t, &clock, 20.0 * MIN, true);
+    t.start_break(clock.now());
+    assert!(feed(&mut t, &clock, 30.0 * MIN, false).is_empty());
+    feed(&mut t, &clock, 2.0 * MIN, true);
+    let events = feed(&mut t, &clock, 3.0 * MIN, false);
+    assert_eq!(breaks_taken(&events), 1);
 }
