@@ -1,5 +1,5 @@
 {
-  "name": "yolo-posture-deck",
+  "name": "belim-deck",
   "private": true,
   "scripts": {
     "build": "node build_deck.js"

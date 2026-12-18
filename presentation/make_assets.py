@@ -16,7 +16,7 @@ DATA = ROOT / "ml" / "data" / "roboflow-posture-yolo-v2"
 RUN = ROOT / "ml" / "yolo" / "runs" / "posture"
 OUT = Path(__file__).resolve().parent / "assets"
 POSTURES = ["good", "forward_head", "head_down", "side_lean"]
-CLASS_COLORS = {  # hex, shared with build_deck.js
+CLASS_COLORS = {  # hex, shared with pitch/style.css
     "good": "0F7C78", "forward_head": "E4572E", "head_down": "D99A2B", "side_lean": "3A7CA5",
 }
 PREDICT_CONF = 0.25

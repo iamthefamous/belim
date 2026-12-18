@@ -26,4 +26,5 @@ Run from `ml/yolo/` with the `ml/.venv` environment (Python 3.12, see `requireme
 6. `python export.py`: exports `best.pt` to `models/posture_yolo.onnx` (640x480 input) for Belim,
    which then combines its score with the rules' (see `ml/README.md`, Posture score).
 7. Slides: from `presentation/`, run `../ml/.venv/bin/python make_assets.py` (numbers and images from
-   `best.pt`), then `npm install` and `NODE_PATH=node_modules node build_deck.js <pptx skill>/scripts/apply_theme.js`.
+   `best.pt`). The deck is `pitch/index.html`; to rebuild `belim.pptx` from it, run `npm install` and
+   `CHROME=<chrome or chromium binary> NODE_PATH=node_modules node build_deck.js` (needs `pdftoppm`).
