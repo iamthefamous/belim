@@ -33,7 +33,7 @@ try {
   const pres = new pptxgen();
   pres.layout = "LAYOUT_WIDE"; // 13.333 x 7.5 in, the same 16:9 as the HTML deck
   pres.title = "Belim: posture coaching with the webcam you already have";
-  pres.author = "Aidar Nasirov, Asylbek Zhunusov, Emir Sakiev, Kairat Kubatov";
+  pres.author = "Asylbek Zhunusov, Emir Sakiev";
   pages.forEach((page, i) => {
     pres.addSlide().addImage({ path: path.join(work, page), x: 0, y: 0, w: 13.333, h: 7.5,
       altText: slideNames[i], objectName: slideNames[i] });
